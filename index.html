@@ -13130,11 +13130,14 @@ function renderMonthRace(){
   if(R.prev && last(R.prev)>0) series.push({k:R.prevK, a:R.prev, color:'#94A3B8', dash:'', w:2, label:`${monthRaceLabel(R.prevK)}${R.prevK===R.bestK?' (melhor mês)':''}`});
   series.push({k:R.curK, a:R.cur, color:'#2563EB', dash:'', w:3, label:`${curLabel} (atual)`, cur:true});
   // Meta mensal: linha de "ritmo da meta" (cresce em linha reta até a meta no último dia do mês).
-  const metaVal = Number(state.company.revenueGoalMonthly) || 0;
+  // Meta do gráfico = 5% acima do que foi faturado no mês anterior (sem faturamento anterior, usa a meta cadastrada).
+  const prevTotal = R.prev ? R.prev[31] : 0;
+  const metaFromPrev = prevTotal>0;
+  const metaVal = metaFromPrev ? Math.round(prevTotal*1.05*100)/100 : (Number(state.company.revenueGoalMonthly) || 0);
   const _nowD = new Date(); const dim = new Date(_nowD.getFullYear(), _nowD.getMonth()+1, 0).getDate();
   if(metaVal>0){
     const a = [0]; for(let d=1; d<=31; d++) a.push(metaVal*Math.min(d,dim)/dim);
-    series.unshift({k:'meta', a, color:'#8B5CF6', dash:'6 4', w:1.8, label:`Meta do mês (${fmtMoney(metaVal)})`, meta:true});
+    series.unshift({k:'meta', a, color:'#8B5CF6', dash:'6 4', w:1.8, label:`Meta do mês (${fmtMoney(metaVal)}${metaFromPrev?' · mês anterior +5%':''})`, meta:true});
   }
   const W=600, H=270, L=38, Rt=14, T=14, B=26, pw=W-L-Rt, ph=H-T-B;
   let maxV = 0; series.forEach(s=>{ for(let d=1;d<=31;d++){ if((s.cur||s.meta) && d>day) break; maxV=Math.max(maxV,s.a[d]); } });
@@ -13166,7 +13169,7 @@ function renderMonthRace(){
   if(metaVal>0){
     const pace = metaVal*day/dim;
     const proj = accNow/day*dim;
-    bullets.push(`Meta do mês: ${fmtMoney(metaVal)}. No dia ${day} o ritmo da meta é ${fmtMoney(pace)} — você está em <strong>${(accNow/pace*100).toFixed(0)}%</strong> dele. No ritmo atual, o mês fecha em cerca de ${fmtMoney(proj)} (${(proj/metaVal*100).toFixed(0)}% da meta).`);
+    bullets.push(`Meta do mês: ${fmtMoney(metaVal)}${metaFromPrev?` (5% acima dos ${fmtMoney(prevTotal)} faturados em ${monthRaceLabel(R.prevK)})`:''}. No dia ${day} o ritmo da meta é ${fmtMoney(pace)} — você está em <strong>${(accNow/pace*100).toFixed(0)}%</strong> dele. No ritmo atual, o mês fecha em cerca de ${fmtMoney(proj)} (${(proj/metaVal*100).toFixed(0)}% da meta).`);
   }
   if(R.prev && R.prev[day]>0){
     bullets[0] += ` — ${monthRaceLabel(R.prevK)} na mesma altura estava em ${fmtMoney(R.prev[day])}${pctTxt(pct(accNow,R.prev[day]))}.`;
