@@ -825,6 +825,7 @@ tr:last-child td{border-bottom:none;}
           <div class="tab" data-fintab="contas" onclick="setFinTab('contas')">💳 Contas Financeiras</div>
           <div class="tab" data-fintab="fluxo" onclick="setFinTab('fluxo')">📊 Fluxo de Caixa</div>
           <div class="tab" data-fintab="conciliacao" onclick="setFinTab('conciliacao')">🔍 Conciliação</div>
+          <div class="tab" data-fintab="custos" onclick="setFinTab('custos')">🧮 Custos</div>
         </div>
         <div id="finDashboardMonthNav" style="display:flex;align-items:center;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:20px;padding:5px 6px 5px 12px;flex-shrink:0;">
           <span class="hint" style="margin:0;">Ver mês:</span>
@@ -1055,6 +1056,8 @@ tr:last-child td{border-bottom:none;}
             <div id="conciliacaoWrap"></div>
           </div>
         </div>
+
+        <div id="finCustosView" style="display:none;"></div>
 
         <div id="finMetasView" style="display:none;">
           <div class="panel">
@@ -2465,7 +2468,7 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 let myUser = null, myProfile = null;
 
 // ================= STATE =================
-let state = { stockItems: [], suppliers: [], movements: [], production: [], orders: [], transactions: [], clients: [], leads: [], tasks: [], deliveries: [], freightTiers: [], visitCities: [], visitNeighborhoods: [], fieldProspects: [], commercialRoutes: [], commitments: [], assets: [], alertDismissals: [], customAlerts: [], financialAccounts: [], financialCategories: [], costCenters: [], recurringTemplates: [], accountTransfers: [], company: {} };
+let state = { stockItems: [], suppliers: [], movements: [], production: [], orders: [], transactions: [], clients: [], leads: [], tasks: [], deliveries: [], freightTiers: [], visitCities: [], visitNeighborhoods: [], fieldProspects: [], commercialRoutes: [], commitments: [], assets: [], alertDismissals: [], customAlerts: [], financialAccounts: [], financialCategories: [], costCenters: [], recurringTemplates: [], accountTransfers: [], monthlyCosts: [], company: {} };
 let crWizardStep = 1;
 let crWizardCityId = null;
 let crWizardNeighborhoodId = null;
@@ -3495,6 +3498,8 @@ async function loadAll(){
     machineMaxCapacityKgDay: co.machine_max_capacity_kg_day!=null ? Number(co.machine_max_capacity_kg_day) : 150,
     nextMachineCost: co.next_machine_cost!=null ? Number(co.next_machine_cost) : 18100,
     routeCalcMode: co.route_calc_mode || 'ida',
+    costWindowMonths: [1,3,6].includes(Number(co.cost_window_months)) ? Number(co.cost_window_months) : 3,
+    useRealCosts: co.use_real_costs !== false,
     clienteInativoDias: co.cliente_inativo_dias!=null ? Number(co.cliente_inativo_dias) : 60,
     betoHomeAddress: co.beto_home_address || null, betoHomeLat: co.beto_home_lat!=null?Number(co.beto_home_lat):null, betoHomeLng: co.beto_home_lng!=null?Number(co.beto_home_lng):null,
     guiHomeAddress: co.gui_home_address || null, guiHomeLat: co.gui_home_lat!=null?Number(co.gui_home_lat):null, guiHomeLng: co.gui_home_lng!=null?Number(co.gui_home_lng):null,
@@ -3507,6 +3512,7 @@ async function loadAll(){
   state.productionMachines = (machinesRes.data||[]).map(m => ({
     id:m.id, name:m.name, capacityKgDay:Number(m.capacity_kg_day), cost:m.cost!=null?Number(m.cost):null, active:m.active!==false,
   }));
+  await loadMonthlyCosts();
 }
 
 // ================= THEME =================
@@ -7103,11 +7109,12 @@ function combinedRevenueInsights(fromDate, toDate){
   const orders = orderIds.map(id=>state.orders.find(o=>o.id===id)).filter(Boolean);
   const totalRevenue = orders.reduce((s,o)=>s+o.total,0);
   let totalProductCost = 0, totalPackages = 0;
+  const cc = costContext(costAsOf(toDate));
   const costByProduct = {}; // id -> {name, qty, unitCost, totalCost} — detalha de onde vem o CMV total
   orders.forEach(o=> o.items.forEach(it=>{
     totalPackages += it.qty;
     const stockItem = state.stockItems.find(s=>s.id===it.productId);
-    const unitCost = stockItem?.costPrice||0;
+    const unitCost = cc.unitCost(stockItem).cost;
     totalProductCost += it.qty * unitCost;
     if(!costByProduct[it.productId]) costByProduct[it.productId] = { name: stockItem?.name||'Produto removido', qty:0, unitCost, totalCost:0 };
     costByProduct[it.productId].qty += it.qty;
@@ -7127,7 +7134,7 @@ function combinedRevenueInsights(fromDate, toDate){
     const label = DELIVERY_DRIVERS.find(x=>x.v===dv)?.label || (dv.charAt(0).toUpperCase()+dv.slice(1));
     return { driver: dv, label, data: driverRevenueInsights(dv, fromDate, toDate) };
   });
-  return { ordersCount: orders.length, orders, totalRevenue, totalProductCost, productCostBreakdown, deliveryCost, totalKm, totalPackages, marginSemEntrega, marginComEntrega, costPerPackage, smallOrdersCount: smallOrders.length, smallOrdersPct: orders.length?smallOrders.length/orders.length*100:0, limiar: LIMIAR, avgTicketPorPacote, projRevenue, projProfit, volumeProjetado: VOLUME_PROJETADO, perDriver };
+  return { costBasis: cc.ref ? { perKg: cc.ref.perKg, windowN: cc.ref.windowN } : null, ordersCount: orders.length, orders, totalRevenue, totalProductCost, productCostBreakdown, deliveryCost, totalKm, totalPackages, marginSemEntrega, marginComEntrega, costPerPackage, smallOrdersCount: smallOrders.length, smallOrdersPct: orders.length?smallOrders.length/orders.length*100:0, limiar: LIMIAR, avgTicketPorPacote, projRevenue, projProfit, volumeProjetado: VOLUME_PROJETADO, perDriver };
 }
 // Monta a lista de insights (ícone + cor + texto) a partir de um objeto de métricas — reaproveitado tanto
 // pro resumo combinado quanto pro detalhamento de cada motorista dentro da modal, pra manter a mesma
@@ -7171,6 +7178,7 @@ function renderFinMarginInsightsCard(containerId){
   box.innerHTML = `
     <div class="panel-head"><div class="section-title" style="font-size:14px;">💰 Margem e custo de entrega</div></div>
     <div class="hint" style="margin-bottom:8px;">Todas as entregas com motorista (Beto, Gui e outros), combinadas. Clique em qualquer linha pra ver o detalhe.</div>
+    <div class="hint" style="margin-bottom:8px;">${m.costBasis ? `💡 Custo do produto <strong>real</strong> (média das últimas ${m.costBasis.windowN} conta(s)): ${fmtMoney(m.costBasis.perKg)}/kg + embalagem.` : '💡 Custo do produto <strong>estimado</strong> (cadastro). Lance as contas em Financeiro > Custos para usar o custo real.'}</div>
     <div class="stat-row-list">
       <div class="stat-row clickable" onclick="showEntregasDetailFromMargin()"><span class="stat-row-label">Pedidos entregues</span><span class="stat-row-value">${m.ordersCount}</span></div>
       <div class="stat-row clickable" onclick="showMargemSemEntregaDetail()"><span class="stat-row-label">Margem sem entrega</span><span class="stat-row-value">${m.marginSemEntrega!=null?m.marginSemEntrega.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'—'}</span></div>
@@ -7212,7 +7220,7 @@ function showMargemSemEntregaDetail(){
       <div class="stat-row"><span class="stat-row-label">Margem</span><span class="stat-row-value" style="font-weight:700;">${m.marginSemEntrega!=null?m.marginSemEntrega.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'—'}</span></div>
     </div>
     <div style="font-weight:700;font-size:13px;margin:16px 0 6px;">De onde vem o custo do produto (CMV)</div>
-    <div class="hint" style="margin-bottom:8px;">Quantidade vendida de cada produto nesse período × o custo unitário cadastrado no Estoque.</div>
+    <div class="hint" style="margin-bottom:8px;">Quantidade vendida de cada produto nesse período × o custo unitário. ${costBasisHint(m)}</div>
     <div class="table-scroll modal-inner-scroll"><table><thead><tr><th>Produto</th><th style="text-align:right;">Qtd. vendida</th><th style="text-align:right;">Custo unitário</th><th style="text-align:right;">Custo total</th></tr></thead><tbody>
       ${m.productCostBreakdown.map(p=>`<tr><td>${esc(p.name)}</td><td style="text-align:right;">${p.qty} un</td><td style="text-align:right;">${fmtMoney(p.unitCost)}</td><td style="text-align:right;font-weight:600;">${fmtMoney(p.totalCost)}</td></tr>`).join('')}
     </tbody></table></div>
@@ -7237,6 +7245,7 @@ function showMargemComEntregaDetail(){
       <div class="stat-row"><span class="stat-row-label">Margem</span><span class="stat-row-value" style="font-weight:700;color:${ruim?'var(--danger)':boa?'var(--success)':'var(--warn)'};">${m.marginComEntrega!=null?m.marginComEntrega.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'—'}</span></div>
     </div>
     <div style="font-weight:700;font-size:13px;margin:16px 0 6px;">De onde vem o custo do produto (CMV)</div>
+    <div class="hint" style="margin-bottom:8px;">${costBasisHint(m)}</div>
     <div class="table-scroll modal-inner-scroll"><table><thead><tr><th>Produto</th><th style="text-align:right;">Qtd. vendida</th><th style="text-align:right;">Custo unitário</th><th style="text-align:right;">Custo total</th></tr></thead><tbody>
       ${m.productCostBreakdown.map(p=>`<tr><td>${esc(p.name)}</td><td style="text-align:right;">${p.qty} un</td><td style="text-align:right;">${fmtMoney(p.unitCost)}</td><td style="text-align:right;font-weight:600;">${fmtMoney(p.totalCost)}</td></tr>`).join('')}
     </tbody></table></div>
@@ -8020,6 +8029,315 @@ async function fixPagoSemConta(txId){
 }
 
 
+// ================= CUSTOS REAIS (energia, água e outros custos variáveis) =================
+// Substitui a estimativa fixa do cadastro (stock_items.cost_price) por um custo/kg REAL, calculado a partir
+// das contas lançadas em "Financeiro > Custos". Regras:
+//  - Cada conta tem um PERÍODO DE LEITURA (ex.: 05/11 a 04/12) — o consumo é atribuído aos kg produzidos
+//    nesse período, não ao mês do calendário em que a conta foi paga (resolve o atraso de ~30 dias).
+//  - A conta pode ter uma parte FIXA (iluminação pública, demanda mínima, taxas) que não varia com a produção:
+//    ela não entra no custo/kg, vai direto pra margem líquida do mês.
+//  - O custo/kg de REFERÊNCIA é a média ponderada das últimas N contas de cada categoria (N = 1, 3 ou 6),
+//    considerando só contas cujo período já terminou até a data analisada — então lançar contas novas nunca
+//    altera meses anteriores à primeira conta lançada. Sem nenhuma conta, tudo continua usando o cadastro.
+//  - Custo do pacote = kg do produto × custo/kg de referência + custo da embalagem (a embalagem vem do
+//    cadastro do item de embalagem usado na última produção desse produto).
+const COST_WINDOW_OPTIONS = [1,3,6];
+const COST_CATEGORY_PRESETS = [{v:'energia',label:'⚡ Energia elétrica'},{v:'agua',label:'💧 Água'}];
+function costCategoryLabel(c){ const p = COST_CATEGORY_PRESETS.find(x=>x.v===c); return p ? p.label : ('🧾 '+c); }
+let custosMonthOffset = 0;
+
+async function loadMonthlyCosts(){
+  try{
+    const { data, error } = await sb.from('monthly_costs').select('*').is('deleted_at', null).order('period_end', { ascending:false });
+    if(error){
+      console.warn('Custos mensais indisponíveis (a migração 019 foi executada?):', error.message);
+      if(!state.monthlyCosts) state.monthlyCosts = [];
+      return;
+    }
+    state.monthlyCosts = (data||[]).map(r => ({
+      id:r.id, category:r.category, periodStart:r.period_start, periodEnd:r.period_end,
+      amountTotal:Number(r.amount_total), amountFixed:Number(r.amount_fixed)||0,
+      productionSharePct: r.production_share_pct!=null ? Number(r.production_share_pct) : 100,
+      notes:r.notes||''
+    }));
+  } catch(e){
+    console.warn('Falha ao carregar custos mensais:', e);
+    if(!state.monthlyCosts) state.monthlyCosts = [];
+  }
+}
+// Divide uma conta em: parte atribuída à produção (já aplicado o % de uso), parte fixa e parte variável.
+function mcSplit(b){
+  const share = (b.productionSharePct==null ? 100 : b.productionSharePct)/100;
+  const attributed = b.amountTotal*share;
+  const fixed = Math.min(attributed, (b.amountFixed||0)*share);
+  return { attributed, fixed, variable: attributed-fixed, outside: b.amountTotal-attributed };
+}
+function kgProducedBetween(from, to){
+  return state.production.filter(p=>p.date>=from && p.date<=to).reduce((s,p)=>s+p.kg, 0);
+}
+// Custo/kg variável de referência na data `asOfDate`: por categoria, média ponderada das últimas N contas
+// (soma do custo variável ÷ soma dos kg produzidos nos períodos dessas contas). Retorna null sem contas.
+function costReference(asOfDate, windowN){
+  const N = windowN || state.company.costWindowMonths || 3;
+  const bills = (state.monthlyCosts||[]).filter(b=>b.periodEnd<=asOfDate);
+  const cats = [...new Set(bills.map(b=>b.category))];
+  const parts = []; let perKg = 0;
+  cats.forEach(cat=>{
+    const last = bills.filter(b=>b.category===cat).sort((a,b)=>b.periodEnd.localeCompare(a.periodEnd)).slice(0,N);
+    let varSum = 0, kgSum = 0, used = 0;
+    last.forEach(b=>{
+      const kg = kgProducedBetween(b.periodStart, b.periodEnd);
+      if(kg>0){ varSum += mcSplit(b).variable; kgSum += kg; used++; }
+    });
+    if(kgSum>0){ const c = varSum/kgSum; perKg += c; parts.push({ category:cat, perKg:c, billsUsed:used }); }
+  });
+  if(parts.length===0) return null;
+  return { perKg, parts, windowN:N, asOf:asOfDate };
+}
+// Contexto de custo pra uma data: calcula a referência e o mapa de embalagem UMA vez, e expõe unitCost(item)
+// → { cost, real }. Itens sem peso, sem embalagem conhecida, de revenda ou sem referência caem na estimativa.
+function costContext(asOfDate){
+  const useReal = state.company.useRealCosts !== false;
+  const ref = useReal ? costReference(asOfDate) : null;
+  const pkgCost = {};
+  if(ref){
+    state.production.slice().sort((a,b)=>b.date.localeCompare(a.date)).forEach(pr=>{
+      (pr.packs||[]).forEach(pk=>{
+        if(pkgCost[pk.finishedId]===undefined){
+          const it = state.stockItems.find(s=>s.id===pk.packagingId);
+          if(it) pkgCost[pk.finishedId] = it.costPrice;
+        }
+      });
+    });
+  }
+  return {
+    ref,
+    pkgCost,
+    unitCost(stockItem){
+      const est = stockItem ? (stockItem.costPrice||0) : 0;
+      if(!stockItem || !ref) return { cost:est, real:false };
+      if(stockItem.category!=='produto_acabado' || (stockItem.origin && stockItem.origin!=='fabricado')) return { cost:est, real:false };
+      const w = inferWeightKg(stockItem);
+      const pack = pkgCost[stockItem.id];
+      if(w==null || pack===undefined) return { cost:est, real:false };
+      return { cost: w*ref.perKg + pack, real:true, weightKg:w, packaging:pack, perKg:ref.perKg };
+    }
+  };
+}
+function costAsOf(toDate){ const t = todayStr(); return toDate < t ? toDate : t; }
+// Texto curto dizendo de onde veio o custo do produto num conjunto de métricas (usado no card e nas modais).
+function costBasisHint(m){
+  if(m && m.costBasis){
+    return `Custo REAL: média das últimas ${m.costBasis.windowN} conta(s) lançadas — ${fmtMoney(m.costBasis.perKg)} por kg de gelo (água, energia e outros variáveis) + embalagem.`;
+  }
+  return 'Custo ESTIMADO: valor cadastrado no Estoque (ainda não há contas reais lançadas em Financeiro > Custos).';
+}
+
+function custosMonthBounds(){
+  const base = new Date(); base.setDate(1); base.setMonth(base.getMonth()+custosMonthOffset);
+  const y = base.getFullYear(), m = base.getMonth();
+  return { from:`${y}-${String(m+1).padStart(2,'0')}-01`, to:`${y}-${String(m+1).padStart(2,'0')}-${String(new Date(y,m+1,0).getDate()).padStart(2,'0')}`,
+           label: base.toLocaleDateString('pt-BR',{month:'long',year:'numeric'}) };
+}
+function custosChangeMonth(d){ custosMonthOffset += d; renderCustosView(); }
+const CUSTOS_EXCLUDE_FROM_OTHER = /energia|luz|[aá]gua|combust|frete|embalag|entrega/i;
+// Resultado do mês: receita (pedidos entregues), CMV com custo real, entrega, parte fixa das contas e as
+// demais despesas pagas no Financeiro (excluindo as que já entram acima, pra não contar em dobro).
+function custosMonthResult(from, to){
+  const orders = state.orders.filter(o=>o.status==='entregue' && o.deliveredAt && String(o.deliveredAt).slice(0,10)>=from && String(o.deliveredAt).slice(0,10)<=to);
+  const cc = costContext(costAsOf(to));
+  let revenue = 0, cmv = 0, cmvEst = 0, packages = 0;
+  orders.forEach(o=>{
+    revenue += o.total;
+    o.items.forEach(it=>{
+      packages += it.qty;
+      const si = state.stockItems.find(s=>s.id===it.productId);
+      cmv += it.qty*cc.unitCost(si).cost;
+      cmvEst += it.qty*(si?.costPrice||0);
+    });
+  });
+  const comb = combinedRevenueInsights(from, to);
+  const delivery = comb ? comb.deliveryCost : 0;
+  const bills = (state.monthlyCosts||[]).filter(b=>b.periodEnd>=from && b.periodEnd<=to);
+  const fixedBills = bills.reduce((s,b)=>s+mcSplit(b).fixed, 0);
+  const otherTx = state.transactions.filter(t=>{
+    if(t.type!=='despesa' || t.status!=='pago' || !t.paymentDate || t.paymentDate<from || t.paymentDate>to) return false;
+    const cat = state.financialCategories.find(c=>c.id===t.categoryId);
+    return !CUSTOS_EXCLUDE_FROM_OTHER.test((cat?cat.name:'')+' '+(t.description||''));
+  });
+  const other = otherTx.reduce((s,t)=>s+t.amount, 0);
+  const gross = revenue-cmv;
+  const net = gross-delivery-fixedBills-other;
+  return { orders:orders.length, packages, revenue, cmv, cmvEst, gross, grossPct: revenue>0?gross/revenue*100:null,
+           delivery, fixedBills, other, net, netPct: revenue>0?net/revenue*100:null, real: !!cc.ref };
+}
+
+function renderCustosView(){
+  const box = document.getElementById('finCustosView');
+  if(!box) return;
+  const today = todayStr();
+  const N = state.company.costWindowMonths || 3;
+  const useReal = state.company.useRealCosts !== false;
+  const ref = costReference(today);
+  const bills = (state.monthlyCosts||[]).slice().sort((a,b)=>b.periodEnd.localeCompare(a.periodEnd));
+  const pct = v => v==null ? '—' : v.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+  const kgFmt = v => v.toLocaleString('pt-BR',{maximumFractionDigits:0});
+
+  const refHtml = ref ? `
+    <div class="stat-row-list">
+      ${ref.parts.map(p=>`<div class="stat-row"><span class="stat-row-label">${esc(costCategoryLabel(p.category))} <span class="hint" style="margin:0;">(${p.billsUsed} conta${p.billsUsed>1?'s':''})</span></span><span class="stat-row-value">${fmtMoney(p.perKg)} / kg</span></div>`).join('')}
+      <div class="stat-row"><span class="stat-row-label"><strong>Custo variável por kg (referência)</strong></span><span class="stat-row-value" style="font-weight:700;">${fmtMoney(ref.perKg)} / kg</span></div>
+    </div>` : `<div class="hint">Nenhuma conta lançada ainda — o sistema segue usando o custo estimado do cadastro de cada produto. Lance a conta de luz e a de água para começar.</div>`;
+
+  const billsRows = bills.map(b=>{
+    const sp = mcSplit(b);
+    const kg = kgProducedBetween(b.periodStart, b.periodEnd);
+    return `<tr>
+      <td>${esc(costCategoryLabel(b.category))}</td>
+      <td>${fmtDate(b.periodStart)} a ${fmtDate(b.periodEnd)}</td>
+      <td style="text-align:right;">${fmtMoney(b.amountTotal)}</td>
+      <td style="text-align:right;">${fmtMoney(sp.fixed)}</td>
+      <td style="text-align:right;">${fmtMoney(sp.variable)}${b.productionSharePct<100?`<div class="hint" style="margin:0;font-size:10px;">${b.productionSharePct}% na produção</div>`:''}</td>
+      <td style="text-align:right;">${kg>0?kgFmt(kg)+' kg':'<span style="color:var(--warn);">sem produção</span>'}</td>
+      <td style="text-align:right;font-weight:600;">${kg>0?fmtMoney(sp.variable/kg):'—'}</td>
+      <td class="row-actions"><button class="icon-btn" title="Editar" onclick="openMonthlyCostModal('${b.id}')">✏️</button><button class="icon-btn" title="Excluir" onclick="deleteMonthlyCost('${b.id}')">🗑</button></td>
+    </tr>`;
+  }).join('');
+
+  // Custo por pacote (hoje): real x estimado, só produtos fabricados.
+  const cc = costContext(today);
+  const prods = state.stockItems.filter(s=>s.category==='produto_acabado' && s.active!==false && (!s.origin || s.origin==='fabricado'));
+  const prodRows = prods.map(p=>{
+    const u = cc.unitCost(p);
+    const est = p.costPrice||0;
+    const mReal = p.salePrice>0 ? (p.salePrice-u.cost)/p.salePrice*100 : null;
+    const mEst = p.salePrice>0 ? (p.salePrice-est)/p.salePrice*100 : null;
+    return `<tr>
+      <td>${esc(p.name)}</td>
+      <td style="text-align:right;">${u.real ? fmtMoney(u.weightKg*u.perKg) : '—'}</td>
+      <td style="text-align:right;">${u.real ? fmtMoney(u.packaging) : '—'}</td>
+      <td style="text-align:right;font-weight:700;">${fmtMoney(u.cost)}${u.real?'':' <span class="badge badge-muted">estimado</span>'}</td>
+      <td style="text-align:right;">${fmtMoney(est)}</td>
+      <td style="text-align:right;">${fmtMoney(p.salePrice||0)}</td>
+      <td style="text-align:right;">${pct(mReal)}</td>
+      <td style="text-align:right;color:var(--muted);">${pct(mEst)}</td>
+    </tr>`;
+  }).join('');
+
+  const mb = custosMonthBounds();
+  const r = custosMonthResult(mb.from, mb.to);
+  const monthLabelCap = mb.label.charAt(0).toUpperCase()+mb.label.slice(1);
+  const netColor = r.net<0 ? 'var(--danger)' : 'var(--success)';
+
+  box.innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><div class="section-title">⚙️ Como o custo é calculado</div></div>
+      <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;">
+        <div class="field" style="margin:0;"><label>Média das últimas</label>
+          <select onchange="saveCostSettings(parseInt(this.value,10), ${useReal})">${COST_WINDOW_OPTIONS.map(n=>`<option value="${n}" ${n===N?'selected':''}>${n} ${n===1?'conta (mês)':'contas (meses)'}</option>`).join('')}</select></div>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-bottom:8px;"><input type="checkbox" ${useReal?'checked':''} onchange="saveCostSettings(${N}, this.checked)"> Usar custo real nas margens</label>
+      </div>
+      <div class="hint" style="margin-top:6px;">1 mês reage rápido às mudanças; 6 meses é mais estável e suaviza o verão. Desligar volta tudo para o custo estimado do cadastro.</div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div class="section-title">📌 Custo variável por kg (referência atual)</div></div>
+      ${refHtml}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div class="section-title">🧾 Contas lançadas</div><button class="btn btn-primary btn-sm" onclick="openMonthlyCostModal()">＋ Lançar conta</button></div>
+      <div class="hint" style="margin-bottom:8px;">Informe o período de leitura que a conta cobre (datas da conta). O custo é dividido pelos kg produzidos nesse período.</div>
+      ${bills.length ? `<div class="table-scroll"><table><thead><tr><th>Conta</th><th>Período</th><th style="text-align:right;">Total</th><th style="text-align:right;">Parte fixa</th><th style="text-align:right;">Variável</th><th style="text-align:right;">Produzido</th><th style="text-align:right;">R$/kg</th><th></th></tr></thead><tbody>${billsRows}</tbody></table></div>` : '<div class="hint">Nenhuma conta lançada.</div>'}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div class="section-title">📦 Custo por pacote (hoje)</div></div>
+      ${prods.length ? `<div class="table-scroll"><table><thead><tr><th>Produto</th><th style="text-align:right;">Gelo</th><th style="text-align:right;">Embalagem</th><th style="text-align:right;">Custo real</th><th style="text-align:right;">Estimado</th><th style="text-align:right;">Preço</th><th style="text-align:right;">Margem real</th><th style="text-align:right;">Margem estim.</th></tr></thead><tbody>${prodRows}</tbody></table></div>` : '<div class="hint">Nenhum produto fabricado cadastrado.</div>'}
+      <div class="hint" style="margin-top:8px;">"Gelo" = kg do pacote × custo variável por kg. A embalagem vem do item usado na última produção do produto. Produtos sem peso ou sem produção registrada ficam como estimado.</div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div class="section-title">📊 Resultado do mês — ${esc(monthLabelCap)}</div>
+        <div style="display:flex;gap:6px;"><button class="btn btn-ghost btn-sm" onclick="custosChangeMonth(-1)">‹</button><button class="btn btn-ghost btn-sm" onclick="custosChangeMonth(1)">›</button></div></div>
+      ${r.orders===0 ? '<div class="hint">Nenhum pedido entregue nesse mês.</div>' : `
+      <div class="stat-row-list">
+        <div class="stat-row"><span class="stat-row-label">Faturamento (${r.orders} pedidos, ${r.packages} pacotes)</span><span class="stat-row-value">${fmtMoney(r.revenue)}</span></div>
+        <div class="stat-row"><span class="stat-row-label">Custo do produto (${r.real?'real':'estimado'})</span><span class="stat-row-value">− ${fmtMoney(r.cmv)}</span></div>
+        <div class="stat-row"><span class="stat-row-label"><strong>Margem bruta</strong></span><span class="stat-row-value" style="font-weight:700;">${fmtMoney(r.gross)} · ${pct(r.grossPct)}</span></div>
+        <div class="stat-row"><span class="stat-row-label">Custo de entrega (combustível)</span><span class="stat-row-value">− ${fmtMoney(r.delivery)}</span></div>
+        <div class="stat-row"><span class="stat-row-label">Parte fixa das contas (luz/água)</span><span class="stat-row-value">− ${fmtMoney(r.fixedBills)}</span></div>
+        <div class="stat-row"><span class="stat-row-label">Outras despesas pagas no Financeiro</span><span class="stat-row-value">− ${fmtMoney(r.other)}</span></div>
+        <div class="stat-row"><span class="stat-row-label"><strong>Margem líquida</strong></span><span class="stat-row-value" style="font-weight:700;color:${netColor};">${fmtMoney(r.net)} · ${pct(r.netPct)}</span></div>
+      </div>
+      ${r.real ? `<div class="hint" style="margin-top:8px;">Com o custo estimado antigo, o custo do produto seria ${fmtMoney(r.cmvEst)} (diferença de ${fmtMoney(r.cmv-r.cmvEst)}).</div>` : ''}
+      <div class="hint" style="margin-top:6px;">"Outras despesas" exclui categorias de energia, água, combustível, frete, embalagem e entrega, que já entram nas linhas acima, para não contar em dobro.</div>`}
+    </div>`;
+}
+async function saveCostSettings(windowMonths, useReal){
+  if(!canWrite('financeiro')){ toast('Seu perfil não tem permissão para alterar essa configuração', true); renderCustosView(); return; }
+  const { error } = await sb.from('company_settings').upsert({ id:true, cost_window_months: windowMonths, use_real_costs: useReal });
+  if(error){ dbErr(error, 'Erro ao salvar (a migração 019 foi executada?)'); renderCustosView(); return; }
+  state.company.costWindowMonths = windowMonths; state.company.useRealCosts = useReal;
+  toast('Configuração de custos salva');
+  renderCustosView(); renderFinMarginInsightsCard();
+}
+function openMonthlyCostModal(id){
+  if(!canWrite('financeiro')){ toast('Seu perfil não tem permissão para lançar custos', true); return; }
+  const b = id ? state.monthlyCosts.find(x=>x.id===id) : null;
+  const isPreset = b ? COST_CATEGORY_PRESETS.some(p=>p.v===b.category) : true;
+  const catVal = b ? (isPreset ? b.category : '__outro__') : 'energia';
+  openModal(`
+    <div class="modal-head"><h3>${b?'Editar conta':'Lançar conta de custo'}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="field"><label>Tipo de conta</label>
+      <select id="mc-cat" onchange="document.getElementById('mc-cat-other-wrap').style.display = this.value==='__outro__' ? 'block' : 'none'">
+        ${COST_CATEGORY_PRESETS.map(p=>`<option value="${p.v}" ${catVal===p.v?'selected':''}>${p.label}</option>`).join('')}
+        <option value="__outro__" ${catVal==='__outro__'?'selected':''}>🧾 Outro custo variável</option>
+      </select></div>
+    <div class="field" id="mc-cat-other-wrap" style="display:${catVal==='__outro__'?'block':'none'};"><label>Nome do custo</label><input id="mc-cat-other" value="${b && !isPreset ? esc(b.category) : ''}" placeholder="Ex: Gás, Diesel do gerador"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div class="field"><label>Leitura — início</label><input id="mc-start" type="date" value="${b?b.periodStart:''}"></div>
+      <div class="field"><label>Leitura — fim</label><input id="mc-end" type="date" value="${b?b.periodEnd:''}"></div>
+    </div>
+    <div class="hint" style="margin:-4px 0 10px;">Datas de consumo que a conta cobre (aparecem na própria conta). Não é a data de vencimento.</div>
+    <div class="field"><label>Valor total da conta (R$)</label><input id="mc-total" type="number" step="0.01" value="${b?b.amountTotal:''}" placeholder="0,00"></div>
+    <div class="field"><label>Parte fixa (R$) — iluminação pública, taxa mínima, demanda contratada…</label><input id="mc-fixed" type="number" step="0.01" value="${b?b.amountFixed:0}" placeholder="0,00"></div>
+    <div class="field"><label>% da conta que é da produção</label><input id="mc-share" type="number" step="1" min="0" max="100" value="${b?b.productionSharePct:100}">
+      <div class="hint">Use menos de 100 se a conta inclui escritório ou outro local.</div></div>
+    <div class="field"><label>Observações</label><input id="mc-notes" value="${b?esc(b.notes):''}"></div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveMonthlyCost('${id||''}')">Salvar</button></div>
+  `);
+}
+async function saveMonthlyCost(id){
+  let category = document.getElementById('mc-cat').value;
+  if(category==='__outro__') category = document.getElementById('mc-cat-other').value.trim().toLowerCase();
+  const periodStart = document.getElementById('mc-start').value;
+  const periodEnd = document.getElementById('mc-end').value;
+  const amountTotal = parseFloat(document.getElementById('mc-total').value);
+  const amountFixed = parseFloat(document.getElementById('mc-fixed').value)||0;
+  const share = parseFloat(document.getElementById('mc-share').value);
+  const notes = document.getElementById('mc-notes').value.trim();
+  if(!category){ toast('Informe o nome do custo', true); return; }
+  if(!periodStart || !periodEnd){ toast('Informe o período de leitura da conta', true); return; }
+  if(periodEnd < periodStart){ toast('O fim da leitura não pode ser antes do início', true); return; }
+  if(!(amountTotal>=0)){ toast('Informe o valor total da conta', true); return; }
+  if(amountFixed<0 || amountFixed>amountTotal){ toast('A parte fixa deve estar entre 0 e o valor total', true); return; }
+  if(!(share>=0 && share<=100)){ toast('O percentual da produção deve estar entre 0 e 100', true); return; }
+  const row = { category, period_start:periodStart, period_end:periodEnd, amount_total:amountTotal, amount_fixed:amountFixed, production_share_pct:share, notes: notes||null };
+  const res = id ? await sb.from('monthly_costs').update(row).eq('id', id) : await sb.from('monthly_costs').insert(row);
+  if(res.error){ dbErr(res.error, 'Erro ao salvar a conta (a migração 019 foi executada?)'); return; }
+  closeModal(); toast('Conta salva');
+  await loadMonthlyCosts(); renderCustosView(); renderFinMarginInsightsCard();
+}
+async function deleteMonthlyCost(id){
+  if(!canWrite('financeiro')){ toast('Seu perfil não tem permissão para excluir custos', true); return; }
+  if(!confirm('Excluir esta conta de custo? O custo de referência será recalculado sem ela.')) return;
+  const { error } = await sb.from('monthly_costs').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+  if(error){ dbErr(error, 'Erro ao excluir'); return; }
+  toast('Conta excluída');
+  await loadMonthlyCosts(); renderCustosView(); renderFinMarginInsightsCard();
+}
+
 // ---- Sub-abas do Financeiro ----
 function setFinTab(tab){
   document.querySelectorAll('[data-fintab]').forEach(t=>t.classList.toggle('active', t.dataset.fintab===tab));
@@ -8032,11 +8350,12 @@ function setFinTab(tab){
   document.getElementById('finFluxoView').style.display = tab==='fluxo' ? 'block' : 'none';
   document.getElementById('finConciliacaoView').style.display = tab==='conciliacao' ? 'block' : 'none';
   document.getElementById('finMetasView').style.display = tab==='metas' ? 'block' : 'none';
+  document.getElementById('finCustosView').style.display = tab==='custos' ? 'block' : 'none';
   document.getElementById('finDashboardView').style.display = tab==='dashboard' ? 'block' : 'none';
   const monthNavEl = document.getElementById('finDashboardMonthNav');
   if(monthNavEl) monthNavEl.style.display = tab==='dashboard' ? 'flex' : 'none';
   if(tab==='dashboard') updateFinDashboardMonthLabel();
-  document.getElementById('finResumoPanel').style.display = (tab==='dashboard'||tab==='metas'||tab==='lancamentos'||tab==='contas') ? 'none' : 'block';
+  document.getElementById('finResumoPanel').style.display = (tab==='dashboard'||tab==='metas'||tab==='lancamentos'||tab==='contas'||tab==='custos') ? 'none' : 'block';
   if(tab==='contas'){ renderFinContasKpis(); renderFinAccountsTable(); renderSaldoHistoryChart(); renderUltimasTransferencias(); renderContasInsights(); }
   if(tab==='lancamentos') renderContasFinanceirasResumos();
   if(tab==='categorias'){ renderFinCategoriesTable(); renderCostCentersTable(); }
@@ -8046,6 +8365,7 @@ function setFinTab(tab){
   if(tab==='fluxo') renderFluxoCaixa();
   if(tab==='conciliacao') renderConciliacao();
   if(tab==='metas') renderMetasEInsights();
+  if(tab==='custos') renderCustosView();
   if(tab==='dashboard') renderFinDashboard();
 }
 
@@ -9014,10 +9334,11 @@ function driverRevenueInsights(driver, fromDate, toDate){
   if(orders.length===0) return null;
   const totalRevenue = orders.reduce((s,o)=>s+o.total,0);
   let totalProductCost = 0, totalPackages = 0;
+  const ccd = costContext(costAsOf(toDate));
   orders.forEach(o=> o.items.forEach(it=>{
     totalPackages += it.qty;
     const stockItem = state.stockItems.find(s=>s.id===it.productId);
-    totalProductCost += it.qty * (stockItem?.costPrice||0);
+    totalProductCost += it.qty * ccd.unitCost(stockItem).cost;
   }));
   const fee = driverFeeForPeriod(driver, fromDate, toDate);
   const deliveryCost = fee.value;
@@ -9035,7 +9356,7 @@ function driverRevenueInsights(driver, fromDate, toDate){
   const avgTicketPorPacote = totalPackages>0 ? totalRevenue/totalPackages : null;
   const projRevenue = avgTicketPorPacote!=null ? avgTicketPorPacote*VOLUME_PROJETADO : null;
   const projProfit = (projRevenue!=null && marginComEntrega!=null) ? projRevenue*(marginComEntrega/100) : null;
-  return { ordersCount: orders.length, totalRevenue, totalProductCost, deliveryCost, totalPackages, marginSemEntrega, marginComEntrega, costPerPackage, smallOrdersCount: smallOrders.length, smallOrdersPct: smallOrders.length/orders.length*100, limiar: LIMIAR_PACOTES_PEQUENOS, volumeProjetado: VOLUME_PROJETADO, avgTicketPorPacote, projRevenue, projProfit };
+  return { costBasis: ccd.ref ? { perKg: ccd.ref.perKg, windowN: ccd.ref.windowN } : null, ordersCount: orders.length, totalRevenue, totalProductCost, deliveryCost, totalPackages, marginSemEntrega, marginComEntrega, costPerPackage, smallOrdersCount: smallOrders.length, smallOrdersPct: smallOrders.length/orders.length*100, limiar: LIMIAR_PACOTES_PEQUENOS, volumeProjetado: VOLUME_PROJETADO, avgTicketPorPacote, projRevenue, projProfit };
 }
 function renderDriverInsightsBoxes(range){
   range = range || pagarMonthRange();
