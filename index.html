@@ -5822,11 +5822,55 @@ function openPedidosSummaryDetail(filter){
     openRecordListModal('Clientes pontuais que pediram', '🎉', `${rows.length} cliente(s)`, ['Cliente','Pedidos no período'], rows);
     return;
   }
+  openOrdersInsightsModal(title, list);
+}
+// Lista de pedidos do período com cards de destaque no topo (maior pedido, cliente que mais pediu etc.).
+// Os destaques ignoram pedidos cancelados; a lista abaixo continua mostrando todos os do filtro.
+function ordersInsights(list){
+  const valid = list.filter(o=>o.status!=='cancelado');
+  if(!valid.length) return null;
+  const clientName = id => { const c = state.clients.find(x=>x.id===id); return c ? c.name : '—'; };
+  const biggest = valid.reduce((m,o)=> o.total>m.total ? o : m, valid[0]);
+  const byClient = {};
+  valid.forEach(o=>{ const k = o.clientId; (byClient[k] = byClient[k] || { id:k, n:0, total:0 }); byClient[k].n++; byClient[k].total += o.total; });
+  const clients = Object.values(byClient);
+  const mostOrders = clients.reduce((m,c)=> (c.n>m.n || (c.n===m.n && c.total>m.total)) ? c : m, clients[0]);
+  const mostSpent = clients.reduce((m,c)=> c.total>m.total ? c : m, clients[0]);
+  const prodQty = {};
+  valid.forEach(o=>o.items.forEach(it=>{
+    const si = state.stockItems.find(x=>x.id===it.productId);
+    const n = (si&&si.name) || it.name || 'Produto removido';
+    prodQty[n] = (prodQty[n]||0) + it.qty;
+  }));
+  const topProd = Object.entries(prodQty).sort((a,b)=>b[1]-a[1])[0] || null;
+  const byDay = {};
+  valid.forEach(o=>{ if(o.createdAt){ const d = o.createdAt.slice(0,10); byDay[d] = (byDay[d]||0)+1; } });
+  const topDay = Object.entries(byDay).sort((a,b)=>b[1]-a[1])[0] || null;
+  const avg = valid.reduce((s,o)=>s+o.total,0)/valid.length;
+  return { biggest, mostOrders, mostSpent, topProd, topDay, avg, clientName, count: valid.length, ignored: list.length-valid.length };
+}
+function openOrdersInsightsModal(title, list){
+  const ins = ordersInsights(list);
+  const card = (icon, label, value, note) => `<div class="stat-card" style="padding:12px;margin:0;"><div class="stat-label">${icon} ${label}</div><div class="stat-value" style="font-size:16px;">${value}</div><div class="hint" style="margin:2px 0 0;">${note||''}</div></div>`;
+  const cards = ins ? `<div class="stat-grid" style="margin-bottom:14px;">
+      ${card('🏆','Maior pedido', fmtMoney(ins.biggest.total), `${esc(ins.clientName(ins.biggest.clientId))}${ins.biggest.createdAt?' · '+fmtDate(ins.biggest.createdAt):''}`)}
+      ${card('🔁','Cliente que mais pediu', esc(ins.clientName(ins.mostOrders.id)), `${ins.mostOrders.n} pedido${ins.mostOrders.n!==1?'s':''} · ${fmtMoney(ins.mostOrders.total)}`)}
+      ${card('💎','Cliente que mais gastou', esc(ins.clientName(ins.mostSpent.id)), `${fmtMoney(ins.mostSpent.total)} em ${ins.mostSpent.n} pedido${ins.mostSpent.n!==1?'s':''}`)}
+      ${card('💳','Ticket médio', fmtMoney(ins.avg), `${ins.count} pedido${ins.count!==1?'s':''} considerado${ins.count!==1?'s':''}`)}
+      ${ins.topProd ? card('📦','Produto mais vendido', esc(ins.topProd[0]), `${ins.topProd[1]} pacote${ins.topProd[1]!==1?'s':''}`) : ''}
+      ${ins.topDay ? card('📅','Dia com mais pedidos', fmtDate(ins.topDay[0]), `${ins.topDay[1]} pedido${ins.topDay[1]!==1?'s':''}`) : ''}
+    </div>${ins.ignored?`<div class="hint" style="margin:-6px 0 10px;">Os destaques não consideram ${ins.ignored} pedido(s) cancelado(s).</div>`:''}` : '';
   const rows = list.slice().sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||'')).map(o=>{
     const c = state.clients.find(x=>x.id===o.clientId);
-    return [esc(c?c.name:'—'), fmtMoney(o.total), esc(o.status), o.createdAt?fmtDate(o.createdAt):'—'];
-  });
-  openRecordListModal(title, '🧾', `${list.length} pedido(s)`, ['Cliente','Valor','Status','Criado em'], rows);
+    return `<tr><td>${esc(c?c.name:'—')}</td><td>${fmtMoney(o.total)}</td><td>${esc(o.status)}</td><td>${o.createdAt?fmtDate(o.createdAt):'—'}</td></tr>`;
+  }).join('');
+  openModal(`
+    <div class="modal-head"><h3>🧾 ${esc(title)}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="hint" style="margin-bottom:12px;">${list.length} pedido(s)</div>
+    ${cards}
+    ${list.length ? `<div class="table-scroll modal-inner-scroll"><table><thead><tr><th>Cliente</th><th>Valor</th><th>Status</th><th>Criado em</th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('Nenhum registro encontrado nesse período.')}
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Fechar</button></div>
+  `, 'wide');
 }
 function renderPedidos(){
   renderPedidosDashboard();
