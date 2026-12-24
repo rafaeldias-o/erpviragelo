@@ -8346,7 +8346,7 @@ function custosMonthResult(from, to){
   });
   const other = otherTx.reduce((s,t)=>s+t.amount, 0);
   const gross = revenue-cmv;
-  const net = gross-delivery-fixedBills-other;
+  const net = gross-delivery-fixedBills; // outras despesas do Financeiro (investimentos etc.) não entram na margem líquida
   return { orders:orders.length, packages, revenue, cmv, cmvEst, gross, grossPct: revenue>0?gross/revenue*100:null,
            delivery, fixedBills, other, net, netPct: revenue>0?net/revenue*100:null, real: !!cc.ref };
 }
@@ -8449,11 +8449,10 @@ function renderCustosView(){
         <div class="stat-row"><span class="stat-row-label"><strong>Margem bruta</strong></span><span class="stat-row-value" style="font-weight:700;">${fmtMoney(r.gross)} · ${pct(r.grossPct)}</span></div>
         <div class="stat-row"><span class="stat-row-label">Custo de entrega (combustível)</span><span class="stat-row-value">− ${fmtMoney(r.delivery)}</span></div>
         <div class="stat-row"><span class="stat-row-label">Parte fixa das contas (luz/água)</span><span class="stat-row-value">− ${fmtMoney(r.fixedBills)}</span></div>
-        <div class="stat-row"><span class="stat-row-label">Outras despesas pagas no Financeiro</span><span class="stat-row-value">− ${fmtMoney(r.other)}</span></div>
         <div class="stat-row"><span class="stat-row-label"><strong>Margem líquida</strong></span><span class="stat-row-value" style="font-weight:700;color:${netColor};">${fmtMoney(r.net)} · ${pct(r.netPct)}</span></div>
       </div>
       ${r.real ? `<div class="hint" style="margin-top:8px;">Com o custo estimado antigo, o custo do produto seria ${fmtMoney(r.cmvEst)} (diferença de ${fmtMoney(r.cmv-r.cmvEst)}).</div>` : ''}
-      <div class="hint" style="margin-top:6px;">"Outras despesas" exclui categorias de energia, água, combustível, frete, embalagem e entrega, que já entram nas linhas acima, para não contar em dobro.</div>`}
+      <div class="hint" style="margin-top:6px;">Margem líquida = margem bruta − custo de entrega − parte fixa das contas de luz/água. Outras despesas do Financeiro (investimentos, compras etc.) não entram aqui: afetam o caixa do mês, mas não a margem.</div>`}
     </div>`;
 }
 async function saveCostSettings(windowMonths, useReal){
