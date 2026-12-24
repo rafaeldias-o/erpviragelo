@@ -2470,7 +2470,7 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 let myUser = null, myProfile = null;
 
 // ================= STATE =================
-let state = { stockItems: [], suppliers: [], movements: [], production: [], orders: [], transactions: [], clients: [], leads: [], tasks: [], deliveries: [], freightTiers: [], visitCities: [], visitNeighborhoods: [], fieldProspects: [], commercialRoutes: [], commitments: [], assets: [], alertDismissals: [], customAlerts: [], financialAccounts: [], financialCategories: [], costCenters: [], recurringTemplates: [], accountTransfers: [], monthlyCosts: [], company: {} };
+let state = { stockItems: [], suppliers: [], movements: [], production: [], orders: [], transactions: [], clients: [], leads: [], tasks: [], deliveries: [], freightTiers: [], visitCities: [], visitNeighborhoods: [], fieldProspects: [], commercialRoutes: [], commitments: [], assets: [], alertDismissals: [], customAlerts: [], financialAccounts: [], financialCategories: [], costCenters: [], recurringTemplates: [], accountTransfers: [], monthlyCosts: [], productRecipes: [], costHistory: [], company: {} };
 let crWizardStep = 1;
 let crWizardCityId = null;
 let crWizardNeighborhoodId = null;
@@ -3516,6 +3516,7 @@ async function loadAll(){
     id:m.id, name:m.name, capacityKgDay:Number(m.capacity_kg_day), cost:m.cost!=null?Number(m.cost):null, active:m.active!==false,
   }));
   await loadMonthlyCosts();
+  await loadProductCostData();
 }
 
 // ================= THEME =================
@@ -3687,9 +3688,10 @@ function renderProdutosStats(){
   const ativos = all.filter(p=>p.active!==false);
   const produzidoHoje = state.production.filter(pr=>pr.date===todayStr()).reduce((s,pr)=>s+Number(pr.kg),0);
   const estoqueTotal = all.reduce((s,p)=>s+p.qty,0);
-  const custoMedio = all.length ? all.reduce((s,p)=>s+p.costPrice,0)/all.length : 0;
+  const _ccS = costContext(todayStr());
+  const custoMedio = all.length ? all.reduce((s,p)=>s+_ccS.unitCost(p).cost,0)/all.length : 0;
   const precoMedio = all.length ? all.reduce((s,p)=>s+p.salePrice,0)/all.length : 0;
-  const margemMedia = all.length ? all.reduce((s,p)=> s + (p.salePrice>0?(p.salePrice-p.costPrice)/p.salePrice*100:0), 0)/all.length : 0;
+  const margemMedia = all.length ? all.reduce((s,p)=> s + (p.salePrice>0?(p.salePrice-_ccS.unitCost(p).cost)/p.salePrice*100:0), 0)/all.length : 0;
   const card = (icon, bg, value, label, note, onclick) => `
     <div class="stat-card${onclick?' clickable':''}" ${onclick?`onclick="${onclick}"`:''}>
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
@@ -3709,9 +3711,11 @@ function renderProdutosStats(){
   ].join('');
 }
 function produtoCardHtml(p){
-  const margem = p.salePrice>0 ? ((p.salePrice-p.costPrice)/p.salePrice*100) : 0;
-  const lucro = p.salePrice - p.costPrice;
-  const custoTotal = p.costPrice * p.qty;
+  const _uc = costContext(todayStr()).unitCost(p);
+  const costNow = _uc.cost;
+  const margem = p.salePrice>0 ? ((p.salePrice-costNow)/p.salePrice*100) : 0;
+  const lucro = p.salePrice - costNow;
+  const custoTotal = costNow * p.qty;
   const potencial = p.salePrice * p.qty;
   const isActive = p.active!==false;
   const barColor = margem>=50?'var(--success)':margem>=25?'var(--warn)':'var(--danger)';
@@ -3744,7 +3748,7 @@ function produtoCardHtml(p){
         <div><div style="color:var(--muted);">Última atualização</div><div style="font-weight:600;">${p.createdAt?fmtDate(p.createdAt):'—'}</div></div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding-top:6px;border-top:1px solid var(--border);">
-        <div><div style="color:var(--muted);font-size:9.5px;">Custo unitário</div><div style="font-weight:700;font-size:12px;">${fmtMoney(p.costPrice)}</div><div class="hint" style="margin:0;font-size:9.5px;">Custo total: ${fmtMoney(custoTotal)}</div></div>
+        <div><div style="color:var(--muted);font-size:9.5px;">Custo unitário${_uc.real?' · <span title="Ficha técnica / contas reais">✔ real</span>':''}</div><div style="font-weight:700;font-size:12px;">${fmtMoney(costNow)}</div><div class="hint" style="margin:0;font-size:9.5px;">Custo total: ${fmtMoney(custoTotal)}</div></div>
         <div><div style="color:var(--muted);font-size:9.5px;">Preço de venda</div><div style="font-weight:700;font-size:12px;">${fmtMoney(p.salePrice)}</div><div class="hint" style="margin:0;font-size:9.5px;">Total potencial: ${fmtMoney(potencial)}</div></div>
         <div><div style="color:var(--muted);font-size:9.5px;">Margem</div><div style="font-weight:700;font-size:12px;color:${margem<0?'var(--danger)':'var(--success)'};">${margem.toFixed(1)}%</div><div class="hint" style="margin:0;font-size:9.5px;">Lucro: ${fmtMoney(lucro)}</div></div>
       </div>
@@ -3752,7 +3756,7 @@ function produtoCardHtml(p){
         <div style="height:5px;background:var(--surface-2);border-radius:3px;overflow:hidden;"><div style="height:100%;width:${Math.max(0,Math.min(100,margem))}%;background:${barColor};"></div></div>
         <div style="display:flex;justify-content:space-between;font-size:9.5px;color:${barColor};margin-top:2px;"><span>${barLabel}</span><span>${margem.toFixed(1)}%</span></div>
       </div>
-      <button class="btn btn-ghost btn-sm" onclick="openStockModal('produto_acabado','${p.id}')" style="width:100%;justify-content:center;padding:6px;font-size:12px;">📊 Ver detalhes</button>
+      <div style="display:flex;gap:6px;"><button class="btn btn-ghost btn-sm" onclick="openStockModal('produto_acabado','${p.id}')" style="flex:1;justify-content:center;padding:6px;font-size:12px;">📊 Ver detalhes</button>${p.origin==='revenda'?'':`<button class="btn btn-ghost btn-sm" onclick="openRecipeModal('${p.id}')" style="flex:1;justify-content:center;padding:6px;font-size:12px;">📋 Ficha técnica${_uc.hasRecipe?' ✔':''}</button>`}</div>
     </div>
   </div>`;
 }
@@ -3967,10 +3971,13 @@ async function saveStockItem(id){
     data.image_url = document.getElementById('s-imageurl').value.trim() || null;
     data.origin = document.getElementById('s-origin')?.value || 'fabricado';
   }
+  const oldItem = id ? state.stockItems.find(x=>x.id===id) : null;
   const { error } = id
     ? await sb.from('stock_items').update(data).eq('id', id)
     : await sb.from('stock_items').insert(data);
   if(error){ dbErr(error, 'Erro ao salvar item'); return; }
+  // Mudou o custo? Registra no histórico para valer daqui para frente (não reescreve margens de datas passadas).
+  if(oldItem && Number(oldItem.costPrice)!==Number(data.cost_price)) await recordCostHistory(id, Number(oldItem.costPrice), Number(data.cost_price));
   closeModal(); toast('Item salvo'); await loadAll(); renderAll();
 }
 async function deleteStockItem(id){
@@ -8162,31 +8169,63 @@ function costReference(asOfDate, windowN){
 }
 // Contexto de custo pra uma data: calcula a referência e o mapa de embalagem UMA vez, e expõe unitCost(item)
 // → { cost, real }. Itens sem peso, sem embalagem conhecida, de revenda ou sem referência caem na estimativa.
+let _costCtxCache = { refs:null, key:null, ctx:null };
 function costContext(asOfDate){
+  // Reaproveita o contexto enquanto os dados carregados (identidade dos arrays) e as configurações não mudarem.
+  const refs = [state.stockItems, state.production, state.monthlyCosts, state.productRecipes, state.costHistory];
+  const key = [asOfDate, state.company.costWindowMonths, state.company.useRealCosts].join('|');
+  if(_costCtxCache.ctx && _costCtxCache.key===key && _costCtxCache.refs && refs.every((r,i)=>r===_costCtxCache.refs[i])) return _costCtxCache.ctx;
+  const ctx = buildCostContext(asOfDate);
+  _costCtxCache = { refs, key, ctx };
+  return ctx;
+}
+function buildCostContext(asOfDate){
   const useReal = state.company.useRealCosts !== false;
   const ref = useReal ? costReference(asOfDate) : null;
-  const pkgCost = {};
+  const items = {}; state.stockItems.forEach(s=>{ items[s.id] = s; });
+  // Histórico de custo por item (ordenado por data de vigência): cada alteração vale a partir da sua data.
+  const histById = {};
+  (state.costHistory||[]).forEach(h=>{ (histById[h.stockItemId] = histById[h.stockItemId] || []).push(h); });
+  Object.values(histById).forEach(a=>a.sort((x,y)=>x.effectiveFrom.localeCompare(y.effectiveFrom)));
+  function costAt(id){
+    const it = items[id]; if(!it) return 0;
+    const hs = histById[id];
+    if(!hs || !hs.length) return it.costPrice||0;
+    let c = null;
+    for(const h of hs){ if(h.effectiveFrom<=asOfDate) c = h.cost; else break; }
+    return c!=null ? c : hs[0].cost;
+  }
+  const recipes = {};
+  (state.productRecipes||[]).forEach(l=>{ (recipes[l.productId] = recipes[l.productId] || []).push(l); });
+  // Sem ficha técnica, produtos de 1kg ou mais seguem usando a embalagem da última produção (comportamento anterior).
+  const pkgItemId = {};
   if(ref){
     state.production.slice().sort((a,b)=>b.date.localeCompare(a.date)).forEach(pr=>{
-      (pr.packs||[]).forEach(pk=>{
-        if(pkgCost[pk.finishedId]===undefined){
-          const it = state.stockItems.find(s=>s.id===pk.packagingId);
-          if(it) pkgCost[pk.finishedId] = it.costPrice;
-        }
-      });
+      (pr.packs||[]).forEach(pk=>{ if(pkgItemId[pk.finishedId]===undefined && items[pk.packagingId]) pkgItemId[pk.finishedId] = pk.packagingId; });
     });
   }
   return {
-    ref,
-    pkgCost,
+    ref, costAt, recipes,
     unitCost(stockItem){
-      const est = stockItem ? (stockItem.costPrice||0) : 0;
-      if(!stockItem || !ref) return { cost:est, real:false };
-      if(stockItem.category!=='produto_acabado' || (stockItem.origin && stockItem.origin!=='fabricado')) return { cost:est, real:false };
+      if(!stockItem) return { cost:0, real:false };
+      const est = costAt(stockItem.id);
+      const base = { cost:est, real:false, estimated:est, hasRecipe: !!(recipes[stockItem.id]&&recipes[stockItem.id].length) };
+      if(stockItem.category!=='produto_acabado' || (stockItem.origin && stockItem.origin!=='fabricado')) return base;
       const w = inferWeightKg(stockItem);
-      const pack = pkgCost[stockItem.id];
-      if(w==null || pack===undefined) return { cost:est, real:false };
-      return { cost: w*ref.perKg + pack, real:true, weightKg:w, packaging:pack, perKg:ref.perKg };
+      const lines = recipes[stockItem.id];
+      if(lines && lines.length){
+        if(!ref || w==null) return base;
+        let ing = 0;
+        lines.forEach(l=>{ ing += (l.mode==='per_kg' ? l.qty*w : l.qty) * costAt(l.ingredientId); });
+        const we = w*ref.perKg;
+        return { cost: we+ing, real:true, hasRecipe:true, waterEnergy:we, ingredients:ing, weightKg:w, perKg:ref.perKg, estimated:est };
+      }
+      if(ref && w!=null && w>=1 && pkgItemId[stockItem.id]){
+        const ing = costAt(pkgItemId[stockItem.id]);
+        const we = w*ref.perKg;
+        return { cost: we+ing, real:true, hasRecipe:false, waterEnergy:we, ingredients:ing, weightKg:w, perKg:ref.perKg, estimated:est };
+      }
+      return base;
     }
   };
 }
@@ -8275,14 +8314,17 @@ function renderCustosView(){
   const prods = state.stockItems.filter(s=>s.category==='produto_acabado' && s.active!==false && (!s.origin || s.origin==='fabricado'));
   const prodRows = prods.map(p=>{
     const u = cc.unitCost(p);
-    const est = p.costPrice||0;
+    const est = u.estimated!=null ? u.estimated : (p.costPrice||0);
     const mReal = p.salePrice>0 ? (p.salePrice-u.cost)/p.salePrice*100 : null;
     const mEst = p.salePrice>0 ? (p.salePrice-est)/p.salePrice*100 : null;
+    const w = inferWeightKg(p);
+    const tag = u.real ? (u.hasRecipe ? '<span class="badge badge-success">ficha técnica</span>' : '<span class="badge badge-info">embalagem da produção</span>')
+      : ((w!=null && w<1 && !u.hasRecipe) ? '<span class="badge badge-warn" title="Produtos abaixo de 1kg precisam de ficha técnica (base, embalagem...) para usar o custo real">monte a ficha</span>' : '<span class="badge badge-muted">estimado</span>');
     return `<tr>
-      <td>${esc(p.name)}</td>
-      <td style="text-align:right;">${u.real ? fmtMoney(u.weightKg*u.perKg) : '—'}</td>
-      <td style="text-align:right;">${u.real ? fmtMoney(u.packaging) : '—'}</td>
-      <td style="text-align:right;font-weight:700;">${fmtMoney(u.cost)}${u.real?'':' <span class="badge badge-muted">estimado</span>'}</td>
+      <td>${esc(p.name)} ${tag}</td>
+      <td style="text-align:right;">${u.real ? fmtMoney(u.waterEnergy) : '—'}</td>
+      <td style="text-align:right;">${u.real ? fmtMoney(u.ingredients) : '—'}</td>
+      <td style="text-align:right;font-weight:700;">${fmtMoney(u.cost)}</td>
       <td style="text-align:right;">${fmtMoney(est)}</td>
       <td style="text-align:right;">${fmtMoney(p.salePrice||0)}</td>
       <td style="text-align:right;">${pct(mReal)}</td>
@@ -8319,8 +8361,8 @@ function renderCustosView(){
 
     <div class="panel">
       <div class="panel-head"><div class="section-title">📦 Custo por pacote (hoje)</div></div>
-      ${prods.length ? `<div class="table-scroll"><table><thead><tr><th>Produto</th><th style="text-align:right;">Gelo</th><th style="text-align:right;">Embalagem</th><th style="text-align:right;">Custo real</th><th style="text-align:right;">Estimado</th><th style="text-align:right;">Preço</th><th style="text-align:right;">Margem real</th><th style="text-align:right;">Margem estim.</th></tr></thead><tbody>${prodRows}</tbody></table></div>` : '<div class="hint">Nenhum produto fabricado cadastrado.</div>'}
-      <div class="hint" style="margin-top:8px;">"Gelo" = kg do pacote × custo variável por kg. A embalagem vem do item usado na última produção do produto. Produtos sem peso ou sem produção registrada ficam como estimado.</div>
+      ${prods.length ? `<div class="table-scroll"><table><thead><tr><th>Produto</th><th style="text-align:right;">Água+energia</th><th style="text-align:right;">Ingred.+emb.</th><th style="text-align:right;">Custo</th><th style="text-align:right;">Estimado</th><th style="text-align:right;">Preço</th><th style="text-align:right;">Margem real</th><th style="text-align:right;">Margem estim.</th></tr></thead><tbody>${prodRows}</tbody></table></div>` : '<div class="hint">Nenhum produto fabricado cadastrado.</div>'}
+      <div class="hint" style="margin-top:8px;">Água+energia = kg do pacote × custo por kg (contas reais, diluídas por kg produzido). Ingredientes e embalagem vêm da ficha técnica de cada produto (Produtos → Ficha técnica); sem ficha, produtos de 1kg ou mais usam a embalagem da última produção, e os menores ficam no custo estimado até você montar a ficha.</div>
     </div>
 
     <div class="panel">
@@ -8525,6 +8567,130 @@ async function removeLinkedTxCost(txId){
   if(!linked.length) return;
   await sb.from('monthly_costs').update({ deleted_at:new Date().toISOString() }).in('id', linked.map(c=>c.id));
   await loadMonthlyCosts();
+}
+
+
+// ---- Ficha técnica (receita) e histórico de custo ----
+async function loadProductCostData(){
+  try{
+    const r = await sb.from('product_recipe_lines').select('*');
+    if(r.error) console.warn('Fichas técnicas indisponíveis (a migração 021 foi executada?):', r.error.message);
+    else state.productRecipes = (r.data||[]).map(l=>({ id:l.id, productId:l.product_id, ingredientId:l.ingredient_id, qty:Number(l.qty), mode:l.mode||'per_pack' }));
+    const h = await sb.from('stock_item_cost_history').select('*');
+    if(h.error) console.warn('Histórico de custo indisponível (a migração 021 foi executada?):', h.error.message);
+    else state.costHistory = (h.data||[]).map(x=>({ id:x.id, stockItemId:x.stock_item_id, cost:Number(x.cost_price), effectiveFrom:x.effective_from }));
+  }catch(e){ console.warn('Falha ao carregar fichas técnicas/histórico de custo:', e); }
+  if(!state.productRecipes) state.productRecipes = [];
+  if(!state.costHistory) state.costHistory = [];
+}
+// Registra uma mudança de custo para valer A PARTIR DE HOJE — margens de datas anteriores continuam com o custo antigo.
+async function recordCostHistory(itemId, oldCost, newCost){
+  try{
+    const today = todayStr();
+    const hist = (state.costHistory||[]).filter(h=>h.stockItemId===itemId);
+    const sameDay = hist.find(h=>h.effectiveFrom===today);
+    if(sameDay){
+      const { error } = await sb.from('stock_item_cost_history').update({ cost_price:newCost }).eq('id', sameDay.id);
+      if(error) console.warn('Histórico de custo:', error.message);
+      return;
+    }
+    const rows = [];
+    if(hist.length===0) rows.push({ stock_item_id:itemId, cost_price:oldCost, effective_from:'1900-01-01' });
+    rows.push({ stock_item_id:itemId, cost_price:newCost, effective_from:today });
+    const { error } = await sb.from('stock_item_cost_history').insert(rows);
+    if(error) console.warn('Histórico de custo não registrado (migração 021 rodou?):', error.message);
+  }catch(e){ console.warn('Histórico de custo:', e); }
+}
+let recipeDraft = { productId:null, lines:[] };
+function openRecipeModal(productId){
+  if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar fichas técnicas', true); return; }
+  const p = state.stockItems.find(x=>x.id===productId); if(!p) return;
+  recipeDraft = { productId, lines: (state.productRecipes||[]).filter(l=>l.productId===productId).map(l=>({ ingredientId:l.ingredientId, qty:l.qty, mode:l.mode })) };
+  openModal(`
+    <div class="modal-head"><h3>📋 Ficha técnica — ${esc(p.name)}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="hint" style="margin-bottom:10px;">O custo completo do pacote = <strong>água + energia</strong> (contas reais de Custos, diluídas por kg produzido) + os <strong>ingredientes</strong> abaixo (base de sabor, embalagem...). Os preços vêm do Estoque, com histórico: mudar um preço vale daqui para frente e não altera margens passadas.</div>
+    <div id="recipeWE"></div>
+    <div style="font-weight:700;font-size:13px;margin:12px 0 6px;">Ingredientes e embalagem</div>
+    <div id="recipeLines"></div>
+    <button class="btn btn-ghost btn-sm" onclick="addRecipeLine()">+ Ingrediente</button>
+    <div id="recipeTotals" style="margin-top:14px;"></div>
+    <div class="modal-foot">
+      ${recipeDraft.lines.length?`<button class="btn btn-danger-ghost" onclick="clearRecipe()">Remover ficha</button>`:''}
+      <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-primary" onclick="saveRecipe()">Salvar ficha</button>
+    </div>
+  `, 'wide');
+  renderRecipeLines(); updateRecipeTotals();
+}
+function recipeIngredients(){ return state.stockItems.filter(s=>s.category==='materia_prima'); }
+function addRecipeLine(){
+  const ings = recipeIngredients();
+  if(!ings.length){ toast('Cadastre as matérias-primas (base de sabor, embalagem...) no Estoque primeiro', true); return; }
+  recipeDraft.lines.push({ ingredientId: ings[0].id, qty: 0, mode: 'per_pack' });
+  renderRecipeLines(); updateRecipeTotals();
+}
+function removeRecipeLine(i){ recipeDraft.lines.splice(i,1); renderRecipeLines(); updateRecipeTotals(); }
+function renderRecipeLines(){
+  const box = document.getElementById('recipeLines'); if(!box) return;
+  const ings = recipeIngredients();
+  box.innerHTML = recipeDraft.lines.length ? recipeDraft.lines.map((l,i)=>{
+    const it = state.stockItems.find(x=>x.id===l.ingredientId);
+    return `<div style="display:grid;grid-template-columns:2fr 1fr 1.3fr auto;gap:6px;align-items:end;margin-bottom:6px;">
+      <div class="field" style="margin:0;"><label>Ingrediente</label><select onchange="recipeDraft.lines[${i}].ingredientId=this.value; renderRecipeLines(); updateRecipeTotals();">${ings.map(x=>`<option value="${x.id}" ${x.id===l.ingredientId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
+      <div class="field" style="margin:0;"><label>Qtd. (${esc(it?it.unit:'')})</label><input type="number" step="0.0001" min="0" value="${l.qty}" oninput="recipeDraft.lines[${i}].qty=parseFloat(this.value)||0; updateRecipeTotals();"></div>
+      <div class="field" style="margin:0;"><label>Base</label><select onchange="recipeDraft.lines[${i}].mode=this.value; updateRecipeTotals();"><option value="per_pack" ${l.mode==='per_pack'?'selected':''}>por pacote</option><option value="per_kg" ${l.mode==='per_kg'?'selected':''}>por kg de gelo</option></select></div>
+      <button class="icon-btn" title="Remover" onclick="removeRecipeLine(${i})">🗑</button>
+    </div>`;
+  }).join('') + `<div class="hint">Ex.: base de sabor com 20 g por litro = 0,02 (se a unidade for kg), base "por kg de gelo". Embalagem: 1, base "por pacote".</div>` : '<div class="hint">Nenhum ingrediente ainda.</div>';
+}
+function updateRecipeTotals(){
+  const p = state.stockItems.find(x=>x.id===recipeDraft.productId); if(!p) return;
+  const cc = costContext(todayStr());
+  const w = inferWeightKg(p);
+  const weBox = document.getElementById('recipeWE');
+  let we = null;
+  if(cc.ref && w!=null){
+    we = w*cc.ref.perKg;
+    if(weBox) weBox.innerHTML = `<div class="stat-row-list"><div class="stat-row"><span class="stat-row-label">💧⚡ Água + energia (${fmtMoney(cc.ref.perKg)}/kg × ${w} kg)</span><span class="stat-row-value">${fmtMoney(we)}</span></div></div>`;
+  } else if(weBox){
+    weBox.innerHTML = `<div class="hint" style="color:var(--warn);">${w==null?'Informe o peso do produto no cadastro para calcular água e energia.':'Ainda não há contas de água/luz lançadas em Custos — o custo completo só é calculado depois de lançar as contas.'}</div>`;
+  }
+  let ing = 0;
+  recipeDraft.lines.forEach(l=>{ ing += (l.mode==='per_kg' ? l.qty*(w||0) : l.qty) * cc.costAt(l.ingredientId); });
+  const total = (we||0) + ing;
+  const est = cc.costAt(p.id);
+  const margin = p.salePrice>0 ? (p.salePrice-total)/p.salePrice*100 : null;
+  const box = document.getElementById('recipeTotals');
+  if(box) box.innerHTML = `<div class="stat-row-list">
+    <div class="stat-row"><span class="stat-row-label">Ingredientes + embalagem</span><span class="stat-row-value">${fmtMoney(ing)}</span></div>
+    <div class="stat-row"><span class="stat-row-label"><strong>Custo completo do pacote</strong>${we==null?' (sem água/energia ainda)':''}</span><span class="stat-row-value" style="font-weight:700;">${fmtMoney(total)}</span></div>
+    <div class="stat-row"><span class="stat-row-label">Custo estimado cadastrado hoje</span><span class="stat-row-value">${fmtMoney(est)}</span></div>
+    <div class="stat-row"><span class="stat-row-label">Preço de venda · margem bruta</span><span class="stat-row-value">${fmtMoney(p.salePrice||0)} · ${margin==null?'—':margin.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%'}</span></div>
+  </div>`;
+}
+async function saveRecipe(){
+  if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar fichas técnicas', true); return; }
+  const pid = recipeDraft.productId;
+  const lines = recipeDraft.lines;
+  if(lines.some(l=>!l.ingredientId)){ toast('Escolha o ingrediente de cada linha', true); return; }
+  if(lines.some(l=>!(l.qty>0))){ toast('Informe a quantidade de cada ingrediente (maior que zero)', true); return; }
+  const oldIds = (state.productRecipes||[]).filter(l=>l.productId===pid).map(l=>l.id);
+  // Insere a ficha nova ANTES de apagar a antiga: se algo falhar no meio, a ficha anterior continua intacta.
+  if(lines.length){
+    const { error } = await sb.from('product_recipe_lines').insert(lines.map(l=>({ product_id:pid, ingredient_id:l.ingredientId, qty:l.qty, mode:l.mode })));
+    if(error){ dbErr(error, 'Erro ao salvar a ficha técnica (a migração 021 foi executada?)'); return; }
+  }
+  if(oldIds.length){
+    const { error } = await sb.from('product_recipe_lines').delete().in('id', oldIds);
+    if(error){ dbErr(error, 'Ficha nova salva, mas não consegui remover a antiga'); }
+  }
+  await loadProductCostData();
+  closeModal(); toast(lines.length ? 'Ficha técnica salva — custo do produto recalculado' : 'Ficha técnica removida'); renderAll();
+}
+async function clearRecipe(){
+  if(!confirm('Remover a ficha técnica deste produto? Ele volta a usar o custo cadastrado.')) return;
+  recipeDraft.lines = [];
+  await saveRecipe();
 }
 
 // ---- Sub-abas do Financeiro ----
