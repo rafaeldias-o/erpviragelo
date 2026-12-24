@@ -4058,7 +4058,8 @@ function storageStats(){
   // parado, já que um pacote de 15kg não ocupa o mesmo espaço físico que 5 pacotes de 3kg separados
   // (a conversão por peso é só uma estimativa auxiliar pro % de ocupação, não uma contagem literal).
   const breakdown = finished.filter(p=>p.qty>0).sort((a,b)=>(a.weightKg||0)-(b.weightKg||0))
-    .map(p=>`${p.qty} pacote${p.qty!==1?'s':''} de ${p.weightKg}kg`);
+    // Produtos pequenos (menos de 1kg — os sabores de gelo de 0,19kg) aparecem pelo NOME, já que "pacotes de 0.19kg" não diz qual sabor é; os de 3kg/15kg continuam por peso.
+    .map(p=>(p.weightKg!=null && p.weightKg<1) ? `${p.qty} × ${p.name}` : `${p.qty} pacote${p.qty!==1?'s':''} de ${p.weightKg}kg`);
 
   const cutoff = addDays(todayStr(), -30);
   const prod30 = state.production.filter(p=>p.date>=cutoff).reduce((s,p)=>s+Number(p.kg),0);
