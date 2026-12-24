@@ -8701,7 +8701,7 @@ function recipeIngredients(){ return state.stockItems.filter(s=>s.category==='ma
 function addRecipeLine(){
   const ings = recipeIngredients();
   if(!ings.length){ toast('Cadastre as matérias-primas (base de sabor, embalagem...) no Estoque primeiro', true); return; }
-  recipeDraft.lines.push({ ingredientId: ings[0].id, qty: 0, mode: 'per_pack' });
+  recipeDraft.lines.push({ ingredientId: ings[0].id, qty: 1, mode: 'per_pack' });
   renderRecipeLines(); updateRecipeTotals();
 }
 function removeRecipeLine(i){ recipeDraft.lines.splice(i,1); renderRecipeLines(); updateRecipeTotals(); }
@@ -8731,9 +8731,10 @@ function renderRecipeLines(){
     const it = state.stockItems.find(x=>x.id===l.ingredientId);
     return `<div style="display:grid;grid-template-columns:2fr 1fr 1.3fr auto;gap:6px;align-items:end;margin-bottom:6px;">
       <div class="field" style="margin:0;"><label>Ingrediente</label><select onchange="recipeDraft.lines[${i}].ingredientId=this.value; renderRecipeLines(); updateRecipeTotals();">${ings.map(x=>`<option value="${x.id}" ${x.id===l.ingredientId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
-      <div class="field" style="margin:0;"><label>Qtd. (${esc(it?it.unit:'')})</label><input type="number" step="0.0001" min="0" value="${l.qty}" oninput="recipeDraft.lines[${i}].qty=parseFloat(this.value)||0; updateRecipeTotals();"></div>
+      <div class="field" style="margin:0;"><label>Qtd. usada (${esc(it?it.unit:'')})</label><input type="number" step="0.0001" min="0" value="${l.qty}" oninput="recipeDraft.lines[${i}].qty=parseFloat(this.value)||0; updateRecipeTotals();"></div>
       <div class="field" style="margin:0;"><label>Base</label><select onchange="recipeDraft.lines[${i}].mode=this.value; updateRecipeTotals();"><option value="per_pack" ${l.mode==='per_pack'?'selected':''}>por pacote</option><option value="per_kg" ${l.mode==='per_kg'?'selected':''}>por kg de gelo</option></select></div>
       <button class="icon-btn" title="Remover" onclick="removeRecipeLine(${i})">🗑</button>
+      <div class="hint" style="grid-column:1/-1;margin:0 0 4px;" id="rl-info-${i}"></div>
     </div>`;
   }).join('') + `<div class="hint">Sem o item no Estoque? Use "+ Valor manual": informe quanto pagou e quantos pacotes isso rende (ex.: 1kg de base por R$ 57,60 rende 250 pacotes). Com o item no Estoque, use "+ Ingrediente".</div>` : '<div class="hint">Nenhum ingrediente ainda.</div>';
 }
@@ -8780,7 +8781,14 @@ function updateRecipeTotals(){
     weBox.innerHTML = `<div class="hint" style="color:var(--warn);">${w==null?'Informe o peso do produto no cadastro para calcular água e energia.':'Ainda não há contas de água/luz lançadas em Custos — o custo completo só é calculado depois de lançar as contas.'}</div>`;
   }
   let ing = 0;
-  recipeDraft.lines.forEach(l=>{ ing += recipeLineCost(l, w, cc.costAt); });
+  recipeDraft.lines.forEach((l,i)=>{
+    const lc = recipeLineCost(l, w, cc.costAt); ing += lc;
+    const info = document.getElementById('rl-info-'+i);
+    if(info && l.ingredientId){
+      const it = state.stockItems.find(x=>x.id===l.ingredientId);
+      info.innerHTML = `Preço no Estoque: <strong>${fmtMoney(cc.costAt(l.ingredientId))}</strong> por ${esc(it?it.unit:'un')} · custo desta linha no pacote: <strong>${fmtMoney(lc)}</strong>${l.qty>0?'':' <span style="color:var(--warn);">(informe a quantidade usada por pacote — ex.: 1 embalagem)</span>'}`;
+    }
+  });
   const total = (we||0) + ing;
   const est = cc.costAt(p.id);
   const margin = p.salePrice>0 ? (p.salePrice-total)/p.salePrice*100 : null;
