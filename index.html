@@ -8372,7 +8372,7 @@ function renderCustosView(){
   const billsRows = bills.map(b=>{
     const sp = mcSplit(b);
     const kg = kgProducedBetween(b.periodStart, b.periodEnd);
-    return `<tr>
+    return `<tr style="cursor:pointer;" title="Clique para editar a conta" onclick="openMonthlyCostModal('${b.id}')">
       <td>${esc(costCategoryLabel(b.category))}${b.transactionId?' <span class="badge badge-muted" title="Veio de um lançamento do Financeiro">🔗 Financeiro</span>':''}</td>
       <td>${fmtDate(b.periodStart)} a ${fmtDate(b.periodEnd)}</td>
       <td style="text-align:right;">${fmtMoney(b.amountTotal)}</td>
@@ -8380,7 +8380,7 @@ function renderCustosView(){
       <td style="text-align:right;">${fmtMoney(sp.variable)}${b.productionSharePct<100?`<div class="hint" style="margin:0;font-size:10px;">${b.productionSharePct}% na produção</div>`:''}</td>
       <td style="text-align:right;">${kg>0?kgFmt(kg)+' kg':'<span style="color:var(--warn);">sem produção</span>'}</td>
       <td style="text-align:right;font-weight:600;">${kg>0?fmtMoney(sp.variable/kg):'—'}</td>
-      <td class="row-actions"><button class="icon-btn" title="Editar" onclick="openMonthlyCostModal('${b.id}')">✏️</button><button class="icon-btn" title="Excluir" onclick="deleteMonthlyCost('${b.id}')">🗑</button></td>
+      <td class="row-actions"><button class="icon-btn" title="Editar" onclick="event.stopPropagation(); openMonthlyCostModal('${b.id}')">✏️</button><button class="icon-btn" title="Excluir" onclick="event.stopPropagation(); deleteMonthlyCost('${b.id}')">🗑</button></td>
     </tr>`;
   }).join('');
 
@@ -8395,7 +8395,7 @@ function renderCustosView(){
     const w = inferWeightKg(p);
     const tag = u.real ? (u.hasRecipe ? '<span class="badge badge-success">ficha técnica</span>' : '<span class="badge badge-info">embalagem da produção</span>')
       : ((w!=null && w<1 && !u.hasRecipe) ? '<span class="badge badge-warn" title="Produtos abaixo de 1kg precisam de ficha técnica (base, embalagem...) para usar o custo real">monte a ficha</span>' : '<span class="badge badge-muted">estimado</span>');
-    return `<tr>
+    return `<tr style="cursor:pointer;" title="Clique para abrir a ficha técnica" onclick="openRecipeModal('${p.id}')">
       <td>${esc(p.name)} ${tag}</td>
       <td style="text-align:right;">${u.real ? fmtMoney(u.waterEnergy) : '—'}</td>
       <td style="text-align:right;">${u.real ? fmtMoney(u.ingredients) : '—'}</td>
@@ -8430,14 +8430,14 @@ function renderCustosView(){
 
     <div class="panel">
       <div class="panel-head"><div class="section-title">🧾 Contas lançadas</div><button class="btn btn-primary btn-sm" onclick="openMonthlyCostModal()">＋ Lançar conta</button></div>
-      <div class="hint" style="margin-bottom:8px;">Informe o período de leitura que a conta cobre (datas da conta). O custo é dividido pelos kg produzidos nesse período.</div>
+      <div class="hint" style="margin-bottom:8px;">Informe o período de leitura que a conta cobre (datas da conta). O custo é dividido pelos kg produzidos nesse período. Clique em uma conta para editar.</div>
       ${bills.length ? `<div class="table-scroll"><table><thead><tr><th>Conta</th><th>Período</th><th style="text-align:right;">Total</th><th style="text-align:right;">Parte fixa</th><th style="text-align:right;">Variável</th><th style="text-align:right;">Produzido</th><th style="text-align:right;">R$/kg</th><th></th></tr></thead><tbody>${billsRows}</tbody></table></div>` : '<div class="hint">Nenhuma conta lançada.</div>'}
     </div>
 
     <div class="panel">
       <div class="panel-head"><div class="section-title">📦 Custo por pacote (hoje)</div></div>
       ${prods.length ? `<div class="table-scroll"><table><thead><tr><th>Produto</th><th style="text-align:right;">Água+energia</th><th style="text-align:right;">Ingred.+emb.</th><th style="text-align:right;">Custo</th><th style="text-align:right;">Estimado</th><th style="text-align:right;">Preço</th><th style="text-align:right;">Margem real</th><th style="text-align:right;">Margem estim.</th></tr></thead><tbody>${prodRows}</tbody></table></div>` : '<div class="hint">Nenhum produto fabricado cadastrado.</div>'}
-      <div class="hint" style="margin-top:8px;">Água+energia = kg do pacote × custo por kg (contas reais, diluídas por kg produzido). Ingredientes e embalagem vêm da ficha técnica de cada produto (Produtos → Ficha técnica); sem ficha, produtos de 1kg ou mais usam a embalagem da última produção, e os menores ficam no custo estimado até você montar a ficha.</div>
+      <div class="hint" style="margin-top:8px;">👆 Clique em um produto para abrir a ficha técnica e ajustar. Água+energia = kg do pacote × custo por kg (contas reais, diluídas por kg produzido). Ingredientes e embalagem vêm da ficha técnica de cada produto (Produtos → Ficha técnica); sem ficha, produtos de 1kg ou mais usam a embalagem da última produção, e os menores ficam no custo estimado até você montar a ficha.</div>
     </div>
 
     <div class="panel">
