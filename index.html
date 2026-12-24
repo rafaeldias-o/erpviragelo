@@ -533,6 +533,7 @@ tr:last-child td{border-bottom:none;}
           <div class="panel" id="dashMonthRace"></div>
           <div class="panel" id="dashVsSelf"></div>
         </div>
+        <div class="panel" id="dashBreakEven"></div>
       </section>
 
       <!-- CENTRAL DE NOTIFICAÇÕES -->
@@ -5086,6 +5087,42 @@ function openReceiveAccountPicker(txId){
     <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
     <button class="btn btn-primary" onclick="const v=document.getElementById('rcv-account').value; if(!v){toast('Selecione a conta',true);return;} markOrderReceived('${txId}', v)">Confirmar recebimento</button></div>`);
 }
+// ===== Cobrança pelo WhatsApp =====
+function pendingChargeMessage(clientId, pixKey){
+  const list = pendingOrderReceivables().filter(r=>r.order.clientId===clientId);
+  const c = state.clients.find(x=>x.id===clientId);
+  if(!list.length) return '';
+  const total = list.reduce((sum,r)=>sum+r.amount,0);
+  const nome = c ? c.name.split(' ')[0] : '';
+  const linhas = list.map(r=>`• Entrega de ${fmtDate(r.since)} — ${fmtMoney(r.amount)}`).join('\n');
+  return `Olá${nome?', '+nome:''}! Tudo bem? Aqui é da ViraGelo. Passando para lembrar do pagamento pendente:\n${linhas}\n${list.length>1?`Total: ${fmtMoney(total)}\n`:''}${pixKey?`\nPix: ${pixKey}\n`:''}\nQualquer dúvida é só falar. Obrigado!`;
+}
+function openChargeModal(clientId){
+  const c = state.clients.find(x=>x.id===clientId); if(!c) return;
+  const raw = (c.whatsapp || c.phone || '').replace(/\D/g,'');
+  let pix = ''; try{ pix = localStorage.getItem('viragelo_pix_key')||''; }catch(e){}
+  openModal(`
+    <div class="modal-head"><h3>💬 Cobrar ${esc(c.name)}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    ${raw ? '' : '<div class="hint" style="color:var(--danger);margin-bottom:8px;">Este cliente não tem WhatsApp/telefone cadastrado — cadastre na ficha do cliente para abrir a conversa.</div>'}
+    <div class="field"><label>Sua chave Pix (opcional — fica salva neste aparelho)</label><input id="chg-pix" value="${esc(pix)}" placeholder="CPF/CNPJ, e-mail, telefone ou chave aleatória" oninput="refreshChargeMessage('${clientId}')"></div>
+    <div class="field"><label>Mensagem (pode editar antes de enviar)</label><textarea id="chg-msg" rows="9" style="width:100%;font-family:inherit;font-size:13px;"></textarea></div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+    <button class="btn btn-primary" onclick="sendChargeWhatsApp('${clientId}')" ${raw?'':'disabled'}>Abrir WhatsApp</button></div>`);
+  document.getElementById('chg-msg').value = pendingChargeMessage(clientId, pix);
+}
+function refreshChargeMessage(clientId){
+  const pix = document.getElementById('chg-pix').value.trim();
+  try{ localStorage.setItem('viragelo_pix_key', pix); }catch(e){}
+  document.getElementById('chg-msg').value = pendingChargeMessage(clientId, pix);
+}
+function sendChargeWhatsApp(clientId){
+  const c = state.clients.find(x=>x.id===clientId); if(!c) return;
+  const raw = (c.whatsapp || c.phone || '').replace(/\D/g,'');
+  if(!raw){ toast('Este cliente não tem telefone/WhatsApp cadastrado', true); return; }
+  const withCountry = raw.length<=11 ? '55'+raw : raw;
+  const msg = document.getElementById('chg-msg').value;
+  window.open(`https://wa.me/${withCountry}?text=${encodeURIComponent(msg)}`, '_blank');
+}
 function openPendingPaymentsModal(){
   const list = pendingOrderReceivables();
   const total = list.reduce((s,r)=>s+r.amount,0);
@@ -5098,7 +5135,7 @@ function openPendingPaymentsModal(){
       <td>${fmtDate(r.since)}</td>
       <td><span class="badge ${late?'badge-danger':'badge-muted'}">${r.days<=0?'hoje':r.days+' dia(s)'}</span></td>
       <td style="font-weight:700;white-space:nowrap;">${fmtMoney(r.amount)}</td>
-      <td><button class="btn btn-primary btn-sm" onclick="markOrderReceived('${r.tx.id}')">✓ Recebido</button></td>
+      <td style="white-space:nowrap;"><button class="btn btn-primary btn-sm" onclick="markOrderReceived('${r.tx.id}')">✓ Recebido</button> <button class="btn btn-ghost btn-sm" title="Cobrar pelo WhatsApp" onclick="openChargeModal('${r.order.clientId}')">💬 Cobrar</button></td>
     </tr>`;
   }).join('');
   openModal(`
@@ -13092,8 +13129,15 @@ function renderMonthRace(){
   if(R.ly && last(R.ly)>0) series.push({k:R.lyK, a:R.ly, color:'#F59E0B', dash:'2 3', w:2, label:`${monthRaceLabel(R.lyK)}${R.lyK===R.bestK?' (melhor mês)':''}`});
   if(R.prev && last(R.prev)>0) series.push({k:R.prevK, a:R.prev, color:'#94A3B8', dash:'', w:2, label:`${monthRaceLabel(R.prevK)}${R.prevK===R.bestK?' (melhor mês)':''}`});
   series.push({k:R.curK, a:R.cur, color:'#2563EB', dash:'', w:3, label:`${curLabel} (atual)`, cur:true});
+  // Meta mensal: linha de "ritmo da meta" (cresce em linha reta até a meta no último dia do mês).
+  const metaVal = Number(state.company.revenueGoalMonthly) || 0;
+  const _nowD = new Date(); const dim = new Date(_nowD.getFullYear(), _nowD.getMonth()+1, 0).getDate();
+  if(metaVal>0){
+    const a = [0]; for(let d=1; d<=31; d++) a.push(metaVal*Math.min(d,dim)/dim);
+    series.unshift({k:'meta', a, color:'#8B5CF6', dash:'6 4', w:1.8, label:`Meta do mês (${fmtMoney(metaVal)})`, meta:true});
+  }
   const W=600, H=270, L=38, Rt=14, T=14, B=26, pw=W-L-Rt, ph=H-T-B;
-  let maxV = 0; series.forEach(s=>{ for(let d=1;d<=31;d++){ if(s.cur && d>day) break; maxV=Math.max(maxV,s.a[d]); } });
+  let maxV = 0; series.forEach(s=>{ for(let d=1;d<=31;d++){ if((s.cur||s.meta) && d>day) break; maxV=Math.max(maxV,s.a[d]); } });
   const stepCands=[100,200,250,500,1000,2000,2500,5000,10000,20000,50000,100000];
   let step = stepCands.find(c=>maxV/c<=5) || 100000;
   const yMax = Math.max(step, Math.ceil(maxV/step)*step);
@@ -13105,19 +13149,25 @@ function renderMonthRace(){
   }
   [1,5,10,15,20,25,30].forEach(d=>{ svg += `<text x="${X(d)}" y="${H-8}" text-anchor="middle" font-size="10" fill="var(--muted)">${d}</text>`; });
   svg += `<line x1="${X(day)}" x2="${X(day)}" y1="${T}" y2="${T+ph}" stroke="#A5B4FC" stroke-width="1" stroke-dasharray="3 3"/><text x="${X(day)+4}" y="${T+9}" font-size="10" fill="#6366F1">dia ${day}</text>`;
+  svg += `<defs><clipPath id="raceClip"><rect x="${L}" y="${T}" width="${pw}" height="${ph}"/></clipPath></defs><g clip-path="url(#raceClip)">`;
   series.forEach(s=>{
     const end = s.cur ? day : 31; const pts=[];
     for(let d=1; d<=end; d++) pts.push(`${X(d).toFixed(1)},${Y(s.a[d]).toFixed(1)}`);
     svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${s.color}" stroke-width="${s.w}" ${s.dash?`stroke-dasharray="${s.dash}"`:''} stroke-linejoin="round" stroke-linecap="round"/>`;
     if(s.cur) svg += `<circle cx="${X(day)}" cy="${Y(s.a[day])}" r="4.5" fill="${s.color}"/>`;
   });
-  svg += `</svg>`;
+  svg += `</g></svg>`;
   const legend = [...series].reverse().map(s=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);"><i style="width:18px;border-top:${s.w}px ${s.dash?(s.dash.startsWith('2')?'dotted':'dashed'):'solid'} ${s.color};display:inline-block;"></i>${esc(s.label)}</span>`).join('');
   // Textos comparativos
   const accNow = R.cur[day];
   const pct = (a,b)=> b>0 ? ((a/b-1)*100) : null;
   const pctTxt = (p, up='acima', down='abaixo')=> p===null?'':` (${Math.abs(p).toFixed(1).replace('.',',')}% ${p>=0?up:down})`;
   const bullets = [`Acumulado até o dia ${day}: <strong>${fmtMoney(accNow)}</strong>`];
+  if(metaVal>0){
+    const pace = metaVal*day/dim;
+    const proj = accNow/day*dim;
+    bullets.push(`Meta do mês: ${fmtMoney(metaVal)}. No dia ${day} o ritmo da meta é ${fmtMoney(pace)} — você está em <strong>${(accNow/pace*100).toFixed(0)}%</strong> dele. No ritmo atual, o mês fecha em cerca de ${fmtMoney(proj)} (${(proj/metaVal*100).toFixed(0)}% da meta).`);
+  }
   if(R.prev && R.prev[day]>0){
     bullets[0] += ` — ${monthRaceLabel(R.prevK)} na mesma altura estava em ${fmtMoney(R.prev[day])}${pctTxt(pct(accNow,R.prev[day]))}.`;
   } else bullets[0] += '.';
@@ -13174,6 +13224,61 @@ function renderVsSelf(){
   ];
   box.innerHTML = `<div class="panel-head"><div class="section-title">🪞 Você vs. você mesmo</div></div>
     <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">${tiles.join('')}</div>`;
+}
+// "Ponto de equilíbrio do mês" (Início): quantos pacotes precisam ser vendidos para cobrir as despesas fixas do mês.
+// Despesas fixas = lançamentos de categorias marcadas como "fixa" (menos luz/água, que entram só pela parte fixa das
+// contas de Custos, para não contar em dobro). Ganho por pacote = (receita − custo do produto − custo de entrega) ÷ pacotes.
+function breakEvenData(now){
+  const pad = n=>String(n).padStart(2,'0');
+  const y = now.getFullYear(), m = now.getMonth();
+  const from = `${y}-${pad(m+1)}-01`, to = `${y}-${pad(m+1)}-${pad(new Date(y,m+1,0).getDate())}`;
+  const pm = new Date(y, m-1, 1);
+  const pFrom = `${pm.getFullYear()}-${pad(pm.getMonth()+1)}-01`, pTo = `${pm.getFullYear()}-${pad(pm.getMonth()+1)}-${pad(new Date(pm.getFullYear(),pm.getMonth()+1,0).getDate())}`;
+  const cur = custosMonthResult(from, to);
+  let basis = cur, basisLabel = 'deste mês';
+  if(!(cur.packages>0)){ basis = custosMonthResult(pFrom, pTo); basisLabel = 'do mês anterior'; }
+  const perPack = basis.packages>0 ? (basis.revenue - basis.cmv - basis.delivery)/basis.packages : null;
+  const fixedTx = state.transactions.filter(t=>{
+    if(t.type!=='despesa' || !t.dueDate || t.dueDate<from || t.dueDate>to) return false;
+    if(t.status==='cancelado') return false;
+    const cat = state.financialCategories.find(c=>c.id===t.categoryId);
+    if(!cat || !cat.isFixed) return false;
+    return !CUSTOS_EXCLUDE_FROM_OTHER.test(cat.name+' '+(t.description||''));
+  });
+  const fixedExpenses = fixedTx.reduce((sum,t)=>sum+t.amount,0);
+  const fixedBills = cur.fixedBills;
+  const fixedTotal = fixedExpenses + fixedBills;
+  const hasFixedCats = state.financialCategories.some(c=>c.isFixed);
+  const needed = (perPack>0 && fixedTotal>0) ? Math.ceil(fixedTotal/perPack) : null;
+  return { from, to, cur, perPack, basisLabel, fixedExpenses, fixedBills, fixedTotal, hasFixedCats, needed, sold: cur.packages };
+}
+function renderBreakEven(){
+  const box = document.getElementById('dashBreakEven');
+  if(!box) return;
+  const now = new Date();
+  const B = breakEvenData(now);
+  const day = now.getDate(), dim = new Date(now.getFullYear(), now.getMonth()+1, 0).getDate();
+  let body;
+  if(!B.hasFixedCats || B.fixedTotal<=0){
+    body = `<div class="hint">Ainda não há despesas fixas neste mês para calcular. Marque as categorias fixas (aluguel, salários, etc.) em Financeiro → Categorias e lance as despesas; as contas de luz/água entram pela parte fixa em Custos.</div>`;
+  } else if(!(B.perPack>0)){
+    body = `<div class="hint">Despesas fixas do mês: <strong>${fmtMoney(B.fixedTotal)}</strong>. Ainda não há vendas com ganho positivo para calcular quantos pacotes faltam.</div>`;
+  } else {
+    const falta = Math.max(0, B.needed - B.sold);
+    const pct = Math.min(100, B.sold/B.needed*100);
+    const proj = B.sold/day*dim;
+    const done = falta===0;
+    body = `
+      <div class="stat-grid" style="margin-bottom:10px;">
+        <div class="stat-card"><div class="stat-label">Despesas fixas do mês</div><div class="stat-value">${fmtMoney(B.fixedTotal)}</div><div class="stat-note">${B.fixedBills>0?`inclui ${fmtMoney(B.fixedBills)} da parte fixa de luz/água`:'categorias marcadas como fixas'}</div></div>
+        <div class="stat-card"><div class="stat-label">Ganho médio por pacote</div><div class="stat-value">${fmtMoney(B.perPack)}</div><div class="stat-note">receita − custo − entrega (${B.basisLabel})</div></div>
+        <div class="stat-card"><div class="stat-label">Pacotes para empatar</div><div class="stat-value">${B.needed}</div><div class="stat-note">vendidos até hoje: ${B.sold}</div></div>
+        <div class="stat-card"><div class="stat-label">${done?'✅ Equilíbrio atingido':'Faltam'}</div><div class="stat-value" style="color:${done?'var(--success)':'var(--warn)'};">${done?`+${B.sold-B.needed}`:falta}</div><div class="stat-note">${done?'pacotes acima do equilíbrio (lucro a partir daqui)':'pacotes para cobrir as despesas fixas'}</div></div>
+      </div>
+      <div style="height:10px;border-radius:6px;background:var(--surface-2);overflow:hidden;"><div style="width:${pct}%;height:100%;background:${done?'var(--success)':'var(--accent-2)'};"></div></div>
+      <div class="hint" style="margin-top:6px;">${pct.toFixed(0)}% do equilíbrio. No ritmo atual (${(B.sold/day).toFixed(1).replace('.',',')} pacotes/dia), o mês fecha com cerca de ${Math.round(proj)} pacotes — ${proj>=B.needed?'passa do equilíbrio':'não chega ao equilíbrio'}.</div>`;
+  }
+  box.innerHTML = `<div class="panel-head"><div class="section-title">⚖️ Ponto de equilíbrio do mês</div></div>${body}`;
 }
 function renderDashboard(){
   renderCoberturaEstoque();
@@ -13283,6 +13388,7 @@ function renderDashboard(){
   if(lm) renderFinMarginInsightsCard('dashMarginInsightsCard');
   try{ renderMonthRace(); }catch(e){ console.warn('monthRace', e); }
   try{ renderVsSelf(); }catch(e){ console.warn('vsSelf', e); }
+  try{ renderBreakEven(); }catch(e){ console.warn('breakEven', e); }
   renderDashTasks();
 }
 // Versão compacta do painel de Tarefas (mesma lógica/ações da Central de Notificações), pro usuário não
@@ -16160,6 +16266,8 @@ function alertActionsHtml(alert){
     btns.push(btn('Abrir compromisso', `closeModal(); openCommitmentModal('${alert.entityId}')`, true));
   } else if(alert.type==='pagamento_pedido_pendente'){
     btns.push(btn('✓ Recebido', `markOrderReceived('${alert.entityId}')`, true));
+    { const _tx = state.transactions.find(t=>t.id===alert.entityId); const _o = _tx ? state.orders.find(o=>o.id===_tx.orderId) : null;
+      if(_o) btns.push(btn('💬 Cobrar no WhatsApp', `closeModal(); openChargeModal('${_o.clientId}')`)); }
     btns.push(btn('Ver pagamentos pendentes', `closeModal(); openPendingPaymentsModal()`));
   } else if(['conta_vencida','conta_hoje','conta_em_breve'].includes(alert.type)){
     btns.push(btn('Abrir Financeiro', `closeModal(); switchView('financeiro');`, true));
