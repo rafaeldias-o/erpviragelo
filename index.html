@@ -8290,7 +8290,7 @@ function buildCostContext(asOfDate){
       if(lines && lines.length){
         if(!ref || w==null) return base;
         let ing = 0;
-        lines.forEach(l=>{ ing += (l.mode==='per_kg' ? l.qty*w : l.qty) * costAt(l.ingredientId); });
+        lines.forEach(l=>{ ing += recipeLineCost(l, w, costAt); });
         const we = w*ref.perKg;
         return { cost: we+ing, real:true, hasRecipe:true, waterEnergy:we, ingredients:ing, weightKg:w, perKg:ref.perKg, estimated:est };
       }
@@ -8648,7 +8648,7 @@ async function loadProductCostData(){
   try{
     const r = await sb.from('product_recipe_lines').select('*');
     if(r.error) console.warn('Fichas técnicas indisponíveis (a migração 021 foi executada?):', r.error.message);
-    else state.productRecipes = (r.data||[]).map(l=>({ id:l.id, productId:l.product_id, ingredientId:l.ingredient_id, qty:Number(l.qty), mode:l.mode||'per_pack' }));
+    else state.productRecipes = (r.data||[]).map(l=>({ id:l.id, productId:l.product_id, ingredientId:l.ingredient_id||null, qty:Number(l.qty), mode:l.mode||'per_pack', label:l.label||'', manualPaid:l.manual_paid!=null?Number(l.manual_paid):null, manualYield:l.manual_yield!=null?Number(l.manual_yield):null }));
     const h = await sb.from('stock_item_cost_history').select('*');
     if(h.error) console.warn('Histórico de custo indisponível (a migração 021 foi executada?):', h.error.message);
     else state.costHistory = (h.data||[]).map(x=>({ id:x.id, stockItemId:x.stock_item_id, cost:Number(x.cost_price), effectiveFrom:x.effective_from }));
@@ -8678,7 +8678,7 @@ let recipeDraft = { productId:null, lines:[] };
 function openRecipeModal(productId){
   if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar fichas técnicas', true); return; }
   const p = state.stockItems.find(x=>x.id===productId); if(!p) return;
-  recipeDraft = { productId, lines: (state.productRecipes||[]).filter(l=>l.productId===productId).map(l=>({ ingredientId:l.ingredientId, qty:l.qty, mode:l.mode })) };
+  recipeDraft = { productId, lines: (state.productRecipes||[]).filter(l=>l.productId===productId).map(l=>({ ingredientId:l.ingredientId, qty:l.qty, mode:l.mode, label:l.label, manualPaid:l.manualPaid, manualYield:l.manualYield })) };
   openModal(`
     <div class="modal-head"><h3>📋 Ficha técnica — ${esc(p.name)}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
     <div class="hint" style="margin-bottom:10px;">O custo completo do pacote = <strong>água + energia</strong> (contas reais de Custos, diluídas por kg produzido) + os <strong>ingredientes</strong> abaixo (base de sabor, embalagem...). Os preços vêm do Estoque, com histórico: mudar um preço vale daqui para frente e não altera margens passadas.</div>
@@ -8686,6 +8686,7 @@ function openRecipeModal(productId){
     <div style="font-weight:700;font-size:13px;margin:12px 0 6px;">Ingredientes e embalagem</div>
     <div id="recipeLines"></div>
     <button class="btn btn-ghost btn-sm" onclick="addRecipeLine()">+ Ingrediente</button>
+    <button class="btn btn-ghost btn-sm" onclick="addManualRecipeLine()">✍️ + Valor manual</button>
     <div id="recipeTotals" style="margin-top:14px;"></div>
     <div class="modal-foot">
       ${recipeDraft.lines.length?`<button class="btn btn-danger-ghost" onclick="clearRecipe()">Remover ficha</button>`:''}
@@ -8703,10 +8704,29 @@ function addRecipeLine(){
   renderRecipeLines(); updateRecipeTotals();
 }
 function removeRecipeLine(i){ recipeDraft.lines.splice(i,1); renderRecipeLines(); updateRecipeTotals(); }
+// Custo de uma linha da ficha: manual (valor pago ÷ quanto rende) ou ingrediente do Estoque (qtd × custo na data).
+function recipeLineCost(l, w, costAt){
+  if(!l.ingredientId) return l.manualYield>0 ? (l.manualPaid||0)/l.manualYield : 0;
+  return (l.mode==='per_kg' ? l.qty*(w||0) : l.qty) * costAt(l.ingredientId);
+}
+function addManualRecipeLine(){
+  recipeDraft.lines.push({ ingredientId:null, label:'', manualPaid:0, manualYield:1, qty:1, mode:'per_pack' });
+  renderRecipeLines(); updateRecipeTotals();
+}
 function renderRecipeLines(){
   const box = document.getElementById('recipeLines'); if(!box) return;
   const ings = recipeIngredients();
   box.innerHTML = recipeDraft.lines.length ? recipeDraft.lines.map((l,i)=>{
+    if(!l.ingredientId){
+      const per = l.manualYield>0 ? (l.manualPaid||0)/l.manualYield : 0;
+      return `<div style="display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:6px;align-items:end;margin-bottom:6px;">
+        <div class="field" style="margin:0;"><label>✍️ Valor manual — descrição</label><input value="${esc(l.label||'')}" placeholder="Ex: Base de sabor, Embalagem" oninput="recipeDraft.lines[${i}].label=this.value"></div>
+        <div class="field" style="margin:0;"><label>Valor pago (R$)</label><input type="number" step="0.01" min="0" value="${l.manualPaid||''}" oninput="recipeDraft.lines[${i}].manualPaid=parseFloat(this.value)||0; updateRecipeTotals(); document.getElementById('rl-per-${i}').textContent=recipeManualPerPack(${i});"></div>
+        <div class="field" style="margin:0;"><label>Rende (pacotes)</label><input type="number" step="1" min="1" value="${l.manualYield||''}" oninput="recipeDraft.lines[${i}].manualYield=parseFloat(this.value)||0; updateRecipeTotals(); document.getElementById('rl-per-${i}').textContent=recipeManualPerPack(${i});"></div>
+        <button class="icon-btn" title="Remover" onclick="removeRecipeLine(${i})">🗑</button>
+        <div class="hint" style="grid-column:1/-1;margin:0 0 4px;">= <strong id="rl-per-${i}">${recipeManualPerPack(i)}</strong> por pacote</div>
+      </div>`;
+    }
     const it = state.stockItems.find(x=>x.id===l.ingredientId);
     return `<div style="display:grid;grid-template-columns:2fr 1fr 1.3fr auto;gap:6px;align-items:end;margin-bottom:6px;">
       <div class="field" style="margin:0;"><label>Ingrediente</label><select onchange="recipeDraft.lines[${i}].ingredientId=this.value; renderRecipeLines(); updateRecipeTotals();">${ings.map(x=>`<option value="${x.id}" ${x.id===l.ingredientId?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
@@ -8714,8 +8734,38 @@ function renderRecipeLines(){
       <div class="field" style="margin:0;"><label>Base</label><select onchange="recipeDraft.lines[${i}].mode=this.value; updateRecipeTotals();"><option value="per_pack" ${l.mode==='per_pack'?'selected':''}>por pacote</option><option value="per_kg" ${l.mode==='per_kg'?'selected':''}>por kg de gelo</option></select></div>
       <button class="icon-btn" title="Remover" onclick="removeRecipeLine(${i})">🗑</button>
     </div>`;
-  }).join('') + `<div class="hint">Ex.: base de sabor com 20 g por litro = 0,02 (se a unidade for kg), base "por kg de gelo". Embalagem: 1, base "por pacote".</div>` : '<div class="hint">Nenhum ingrediente ainda.</div>';
+  }).join('') + `<div class="hint">Sem o item no Estoque? Use "+ Valor manual": informe quanto pagou e quantos pacotes isso rende (ex.: 1kg de base por R$ 57,60 rende 250 pacotes). Com o item no Estoque, use "+ Ingrediente".</div>` : '<div class="hint">Nenhum ingrediente ainda.</div>';
 }
+function recipeManualPerPack(i){
+  const l = recipeDraft.lines[i]; if(!l) return '—';
+  return l.manualYield>0 ? 'R$ '+((l.manualPaid||0)/l.manualYield).toLocaleString('pt-BR',{minimumFractionDigits:4,maximumFractionDigits:4}) : '—';
+}
+async function saveRecipe(){
+  if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar fichas técnicas', true); return; }
+  const pid = recipeDraft.productId;
+  const lines = recipeDraft.lines;
+  for(const l of lines){
+    if(!l.ingredientId){
+      if(!(l.label||'').trim()){ toast('Dê um nome a cada valor manual (ex.: Base de sabor)', true); return; }
+      if(!(l.manualPaid>0) || !(l.manualYield>0)){ toast('Nos valores manuais, informe o valor pago e quantos pacotes ele rende', true); return; }
+    } else if(!(l.qty>0)){ toast('Informe a quantidade de cada ingrediente (maior que zero)', true); return; }
+  }
+  const oldIds = (state.productRecipes||[]).filter(l=>l.productId===pid).map(l=>l.id);
+  // Insere a ficha nova ANTES de apagar a antiga: se algo falhar no meio, a ficha anterior continua intacta.
+  if(lines.length){
+    const { error } = await sb.from('product_recipe_lines').insert(lines.map(l=> l.ingredientId
+      ? { product_id:pid, ingredient_id:l.ingredientId, qty:l.qty, mode:l.mode }
+      : { product_id:pid, ingredient_id:null, qty:1, mode:'per_pack', label:l.label.trim(), manual_paid:l.manualPaid, manual_yield:l.manualYield }));
+    if(error){ dbErr(error, 'Erro ao salvar a ficha técnica (as migrações 021 e 022 foram executadas?)'); return; }
+  }
+  if(oldIds.length){
+    const { error } = await sb.from('product_recipe_lines').delete().in('id', oldIds);
+    if(error){ dbErr(error, 'Ficha nova salva, mas não consegui remover a antiga'); }
+  }
+  await loadProductCostData();
+  closeModal(); toast(lines.length ? 'Ficha técnica salva — custo do produto recalculado' : 'Ficha técnica removida'); renderAll();
+}
+
 function updateRecipeTotals(){
   const p = state.stockItems.find(x=>x.id===recipeDraft.productId); if(!p) return;
   const cc = costContext(todayStr());
@@ -8729,7 +8779,7 @@ function updateRecipeTotals(){
     weBox.innerHTML = `<div class="hint" style="color:var(--warn);">${w==null?'Informe o peso do produto no cadastro para calcular água e energia.':'Ainda não há contas de água/luz lançadas em Custos — o custo completo só é calculado depois de lançar as contas.'}</div>`;
   }
   let ing = 0;
-  recipeDraft.lines.forEach(l=>{ ing += (l.mode==='per_kg' ? l.qty*(w||0) : l.qty) * cc.costAt(l.ingredientId); });
+  recipeDraft.lines.forEach(l=>{ ing += recipeLineCost(l, w, cc.costAt); });
   const total = (we||0) + ing;
   const est = cc.costAt(p.id);
   const margin = p.salePrice>0 ? (p.salePrice-total)/p.salePrice*100 : null;
@@ -8741,25 +8791,7 @@ function updateRecipeTotals(){
     <div class="stat-row"><span class="stat-row-label">Preço de venda · margem bruta</span><span class="stat-row-value">${fmtMoney(p.salePrice||0)} · ${margin==null?'—':margin.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%'}</span></div>
   </div>`;
 }
-async function saveRecipe(){
-  if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar fichas técnicas', true); return; }
-  const pid = recipeDraft.productId;
-  const lines = recipeDraft.lines;
-  if(lines.some(l=>!l.ingredientId)){ toast('Escolha o ingrediente de cada linha', true); return; }
-  if(lines.some(l=>!(l.qty>0))){ toast('Informe a quantidade de cada ingrediente (maior que zero)', true); return; }
-  const oldIds = (state.productRecipes||[]).filter(l=>l.productId===pid).map(l=>l.id);
-  // Insere a ficha nova ANTES de apagar a antiga: se algo falhar no meio, a ficha anterior continua intacta.
-  if(lines.length){
-    const { error } = await sb.from('product_recipe_lines').insert(lines.map(l=>({ product_id:pid, ingredient_id:l.ingredientId, qty:l.qty, mode:l.mode })));
-    if(error){ dbErr(error, 'Erro ao salvar a ficha técnica (a migração 021 foi executada?)'); return; }
-  }
-  if(oldIds.length){
-    const { error } = await sb.from('product_recipe_lines').delete().in('id', oldIds);
-    if(error){ dbErr(error, 'Ficha nova salva, mas não consegui remover a antiga'); }
-  }
-  await loadProductCostData();
-  closeModal(); toast(lines.length ? 'Ficha técnica salva — custo do produto recalculado' : 'Ficha técnica removida'); renderAll();
-}
+
 async function clearRecipe(){
   if(!confirm('Remover a ficha técnica deste produto? Ele volta a usar o custo cadastrado.')) return;
   recipeDraft.lines = [];
