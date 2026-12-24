@@ -5719,7 +5719,8 @@ function renderPedidosDashboard(){
   const entreguesMes = pedidosMes.filter(o=>o.status==='entregue');
   const faturamento = entreguesMes.reduce((s,o)=>s+o.total,0);
   const ticketMedio = entreguesMes.length ? faturamento/entreguesMes.length : 0;
-  const pacotes = entreguesMes.reduce((s,o)=>s+o.items.reduce((a,i)=>a+i.qty,0),0);
+  const pacotes = entreguesMes.reduce((s,o)=>s+o.items.reduce((a,i)=>a+i.qty,0),0); // total geral (todos os produtos) — aparece no detalhe
+  const pacotes3kg = packBreakdown(entreguesMes).p3.qty; // o card mostra primeiro só os pacotes de 3kg
 
   const clientesRecorrentesSet = new Set();
   const clientesPontuaisSet = new Set();
@@ -5735,7 +5736,7 @@ function renderPedidosDashboard(){
 
   // % vs período anterior só faz sentido olhando um mês específico — no modo "Todos" não tem "anterior" pra comparar.
   let pctVsPrev = () => null, prevLabel = '';
-  let pedidosPrevMes = [], entreguesPrevMes = [], faturamentoPrev = 0, ticketMedioPrev = 0, pacotesPrev = 0;
+  let pedidosPrevMes = [], entreguesPrevMes = [], faturamentoPrev = 0, ticketMedioPrev = 0, pacotesPrev = 0, pacotes3kgPrev = 0;
   if(!pedidosShowAll){
     pctVsPrev = (curr, prev) => prev>0 ? ((curr-prev)/prev*100) : (curr>0?100:0);
     const prevMonthKey = addDays(monthKey+'-01', -1).slice(0,7);
@@ -5745,6 +5746,7 @@ function renderPedidosDashboard(){
     faturamentoPrev = entreguesPrevMes.reduce((s,o)=>s+o.total,0);
     ticketMedioPrev = entreguesPrevMes.length ? faturamentoPrev/entreguesPrevMes.length : 0;
     pacotesPrev = entreguesPrevMes.reduce((s,o)=>s+o.items.reduce((a,i)=>a+i.qty,0),0);
+    pacotes3kgPrev = packBreakdown(entreguesPrevMes).p3.qty;
   }
 
   const card = (icon, bg, label, value, pct, onclick) => `
@@ -5762,11 +5764,39 @@ function renderPedidosDashboard(){
     card('💰','#EDE9FE','Soma total dos pedidos', fmtMoney(totalPedidosMes), null, "openPedidosSummaryDetail('todos')"),
     card('📊','#DCFCE7',pedidosShowAll?'Faturamento total':'Faturamento no mês', fmtMoney(faturamento), pctVsPrev(faturamento, faturamentoPrev), "openPedidosSummaryDetail('entregues')"),
     card('💳','#F3E8FF','Ticket médio', fmtMoney(ticketMedio), pctVsPrev(ticketMedio, ticketMedioPrev), "openPedidosSummaryDetail('entregues')"),
-    card('📦','#FEF3C7','Pacotes vendidos', pacotes, pctVsPrev(pacotes, pacotesPrev), "openPedidosSummaryDetail('entregues')"),
+    card('📦','#FEF3C7','Pacotes vendidos (3kg)', pacotes3kg, pctVsPrev(pacotes3kg, pacotes3kgPrev), "openPacotesBreakdownDetail()"),
     card('🔁','#DBEAFE','Clientes recorrentes que pediram', clientesRecorrentesSet.size, null, "openPedidosSummaryDetail('recorrentes')"),
     card('🎉','#FCE7F3','Clientes pontuais que pediram', clientesPontuaisSet.size, null, "openPedidosSummaryDetail('pontuais')"),
   ].join('');
   pedidosDashRows = { pedidosMes, entreguesMes, clientesRecorrentesSet, clientesPontuaisSet };
+}
+// Separa os pacotes vendidos por tipo, pelo peso do produto: 3kg, gelo saborizado (menos de 1kg), 15kg e outros.
+function packBreakdown(orders){
+  const out = { p3:{qty:0}, sab:{qty:0, byName:{}}, p15:{qty:0}, outros:{qty:0, byName:{}}, total:0 };
+  orders.forEach(o=>o.items.forEach(it=>{
+    const si = state.stockItems.find(s=>s.id===it.productId);
+    const w = si ? inferWeightKg(si) : null;
+    const name = (si && si.name) || it.name || 'Produto removido';
+    out.total += it.qty;
+    if(w!=null && Math.abs(w-3)<0.01) out.p3.qty += it.qty;
+    else if(w!=null && w<1){ out.sab.qty += it.qty; out.sab.byName[name] = (out.sab.byName[name]||0) + it.qty; }
+    else if(w!=null && Math.abs(w-15)<0.01) out.p15.qty += it.qty;
+    else { out.outros.qty += it.qty; out.outros.byName[name] = (out.outros.byName[name]||0) + it.qty; }
+  }));
+  return out;
+}
+function openPacotesBreakdownDetail(){
+  const b = packBreakdown(pedidosDashRows.entreguesMes);
+  const sub = (obj)=>Object.entries(obj).sort((a,c)=>c[1]-a[1]).map(([n,q])=>[`<span style="padding-left:18px;color:var(--muted);">${esc(n)}</span>`, q]);
+  const rows = [
+    ['<strong>Pacotes de 3kg</strong>', `<strong>${b.p3.qty}</strong>`],
+    ['<strong>Gelo saborizado</strong>', `<strong>${b.sab.qty}</strong>`],
+    ...sub(b.sab.byName),
+  ];
+  if(b.p15.qty>0) rows.push(['<strong>Pacotes de 15kg</strong>', `<strong>${b.p15.qty}</strong>`]);
+  if(b.outros.qty>0) rows.push(['<strong>Outros produtos</strong>', `<strong>${b.outros.qty}</strong>`], ...sub(b.outros.byName));
+  rows.push(['<strong>Total de pacotes</strong>', `<strong>${b.total}</strong>`]);
+  openRecordListModal('Pacotes vendidos', '📦', 'Pedidos entregues no período, separados por tipo de produto.', ['Produto','Pacotes'], rows);
 }
 // Detalhe por trás dos quadrantes do Resumo do mês em Pedidos — reaproveita exatamente o mesmo conjunto
 // de pedidos (`pedidosMes`/`entreguesMes`) já calculado acima, respeitando o período/mês sendo navegado.
