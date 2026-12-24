@@ -5931,10 +5931,10 @@ function renderPedidosDashboard(){
     card('🧾','#DBEAFE','Pedidos realizados', pedidosMes.length, pctVsPrev(pedidosMes.length, pedidosPrevMes.length), "openPedidosSummaryDetail('todos')"),
     card('💰','#EDE9FE','Soma total dos pedidos', fmtMoney(totalPedidosMes), null, "openPedidosSummaryDetail('todos')"),
     card('📊','#DCFCE7',pedidosShowAll?'Faturamento total':'Faturamento no mês', fmtMoney(faturamento), pctVsPrev(faturamento, faturamentoPrev), "openPedidosSummaryDetail('entregues')"),
+    card('⏳','#FEF3C7','Pagamentos pendentes', pendRec.length ? `${fmtMoney(pendTotal)} · ${pendRec.length}` : 'Nenhum', null, "openPendingPaymentsModal()"),
     card('💳','#F3E8FF','Ticket médio', fmtMoney(ticketMedio), pctVsPrev(ticketMedio, ticketMedioPrev), "openPedidosSummaryDetail('entregues')"),
     card('📦','#FEF3C7','Pacotes vendidos (3kg)', pacotes3kg, pctVsPrev(pacotes3kg, pacotes3kgPrev), "openPacotesBreakdownDetail()"),
     card('🔁','#DBEAFE','Clientes recorrentes que pediram', clientesRecorrentesSet.size, null, "openPedidosSummaryDetail('recorrentes')"),
-    card('⏳','#FEF3C7','Pagamentos pendentes', pendRec.length ? `${fmtMoney(pendTotal)} · ${pendRec.length}` : 'Nenhum', null, "openPendingPaymentsModal()"),
   ].join('');
   pedidosDashRows = { pedidosMes, entreguesMes, clientesRecorrentesSet, clientesPontuaisSet };
 }
