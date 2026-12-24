@@ -1512,7 +1512,7 @@ tr:last-child td{border-bottom:none;}
             <button class="btn btn-ghost btn-sm" onclick="relSetPreset('mes_anterior')">Mês anterior</button>
           </div>
           <div class="stat-grid">
-            <div class="stat-card clickable" onclick="openRelPacotesDetail()"><div class="stat-label">Pacotes vendidos</div><div class="stat-value" id="rel-pacotes"></div></div>
+            <div class="stat-card clickable" onclick="openRelPacotesDetail()"><div class="stat-label">Pacotes vendidos (3kg)</div><div class="stat-value" id="rel-pacotes"></div></div>
             <div class="stat-card clickable" onclick="openRelPacotesDetail()"><div class="stat-label">Faturamento no período</div><div class="stat-value" id="rel-faturamento"></div></div>
             <div class="stat-card clickable" onclick="openRelPacotesDetail()"><div class="stat-label">Ticket médio</div><div class="stat-value" id="rel-ticket"></div><div class="stat-note" id="rel-ticket-note"></div></div>
             <div class="stat-card clickable" onclick="openRelArrecadadoDetail(null)"><div class="stat-label">Total arrecadado</div><div class="stat-value" id="rel-arrecadado"></div><div class="stat-note">Dinheiro + Pix</div></div>
@@ -5953,8 +5953,8 @@ function packBreakdown(orders){
   }));
   return out;
 }
-function openPacotesBreakdownDetail(){
-  const b = packBreakdown(pedidosDashRows.entreguesMes);
+function openPacotesBreakdownDetail(ordersOverride, periodNote){
+  const b = packBreakdown(ordersOverride || pedidosDashRows.entreguesMes);
   const sub = (obj)=>Object.entries(obj).sort((a,c)=>c[1]-a[1]).map(([n,q])=>[`<span style="padding-left:18px;color:var(--muted);">${esc(n)}</span>`, q]);
   const rows = [
     ['<strong>Pacotes de 3kg</strong>', `<strong>${b.p3.qty}</strong>`],
@@ -5964,7 +5964,7 @@ function openPacotesBreakdownDetail(){
   if(b.p15.qty>0) rows.push(['<strong>Pacotes de 15kg</strong>', `<strong>${b.p15.qty}</strong>`]);
   if(b.outros.qty>0) rows.push(['<strong>Outros produtos</strong>', `<strong>${b.outros.qty}</strong>`], ...sub(b.outros.byName));
   rows.push(['<strong>Total de pacotes</strong>', `<strong>${b.total}</strong>`]);
-  openRecordListModal('Pacotes vendidos', '📦', 'Pedidos entregues no período, separados por tipo de produto.', ['Produto','Pacotes'], rows);
+  openRecordListModal('Pacotes vendidos', '📦', periodNote || 'Pedidos entregues no período, separados por tipo de produto.', ['Produto','Pacotes'], rows);
 }
 // Detalhe por trás dos quadrantes do Resumo do mês em Pedidos — reaproveita exatamente o mesmo conjunto
 // de pedidos (`pedidosMes`/`entreguesMes`) já calculado acima, respeitando o período/mês sendo navegado.
@@ -8437,8 +8437,17 @@ function buildCostContext(asOfDate){
     for(const h of hs){ if(h.effectiveFrom<=asOfDate) c = h.cost; else break; }
     return c!=null ? c : hs[0].cost;
   }
+  // Ficha vigente na data: para cada produto, só as linhas da versão mais recente com vigência <= data.
+  // Se todas as versões começam depois da data, não havia ficha nessa época (volta ao cálculo sem ficha).
   const recipes = {};
-  (state.productRecipes||[]).forEach(l=>{ (recipes[l.productId] = recipes[l.productId] || []).push(l); });
+  const _verByProd = {};
+  (state.productRecipes||[]).forEach(l=>{
+    const v = l.effectiveFrom || '1900-01-01';
+    if(v>asOfDate) return;
+    const e = _verByProd[l.productId] = _verByProd[l.productId] || { v:'', lines:[] };
+    if(v>e.v){ e.v = v; e.lines = [l]; } else if(v===e.v){ e.lines.push(l); }
+  });
+  Object.keys(_verByProd).forEach(pid=>{ recipes[pid] = _verByProd[pid].lines; });
   // Sem ficha técnica, produtos de 1kg ou mais seguem usando a embalagem da última produção (comportamento anterior).
   const pkgItemId = {};
   if(ref){
@@ -8816,7 +8825,7 @@ async function loadProductCostData(){
   try{
     const r = await sb.from('product_recipe_lines').select('*');
     if(r.error) console.warn('Fichas técnicas indisponíveis (a migração 021 foi executada?):', r.error.message);
-    else state.productRecipes = (r.data||[]).map(l=>({ id:l.id, productId:l.product_id, ingredientId:l.ingredient_id||null, qty:Number(l.qty), mode:l.mode||'per_pack', label:l.label||'', manualPaid:l.manual_paid!=null?Number(l.manual_paid):null, manualYield:l.manual_yield!=null?Number(l.manual_yield):null }));
+    else state.productRecipes = (r.data||[]).map(l=>({ id:l.id, productId:l.product_id, ingredientId:l.ingredient_id||null, qty:Number(l.qty), mode:l.mode||'per_pack', label:l.label||'', manualPaid:l.manual_paid!=null?Number(l.manual_paid):null, manualYield:l.manual_yield!=null?Number(l.manual_yield):null, effectiveFrom: l.effective_from ? String(l.effective_from).slice(0,10) : '1900-01-01' }));
     const h = await sb.from('stock_item_cost_history').select('*');
     if(h.error) console.warn('Histórico de custo indisponível (a migração 021 foi executada?):', h.error.message);
     else state.costHistory = (h.data||[]).map(x=>({ id:x.id, stockItemId:x.stock_item_id, cost:Number(x.cost_price), effectiveFrom:x.effective_from }));
@@ -8843,10 +8852,23 @@ async function recordCostHistory(itemId, oldCost, newCost){
   }catch(e){ console.warn('Histórico de custo:', e); }
 }
 let recipeDraft = { productId:null, lines:[] };
+// Linhas da ficha vigente numa data (mesma regra do cálculo de custo) e lista das datas de vigência.
+function recipeLinesAt(productId, date){
+  let best = '', lines = [];
+  (state.productRecipes||[]).filter(l=>l.productId===productId).forEach(l=>{
+    const v = l.effectiveFrom || '1900-01-01';
+    if(v>date) return;
+    if(v>best){ best = v; lines = [l]; } else if(v===best) lines.push(l);
+  });
+  return { from: lines.length?best:null, lines };
+}
+function recipeVersionDates(productId){
+  return [...new Set((state.productRecipes||[]).filter(l=>l.productId===productId).map(l=>l.effectiveFrom||'1900-01-01'))].sort();
+}
 function openRecipeModal(productId){
   if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar fichas técnicas', true); return; }
   const p = state.stockItems.find(x=>x.id===productId); if(!p) return;
-  recipeDraft = { productId, lines: (state.productRecipes||[]).filter(l=>l.productId===productId).map(l=>({ ingredientId:l.ingredientId, qty:l.qty, mode:l.mode, label:l.label, manualPaid:l.manualPaid, manualYield:l.manualYield })) };
+  recipeDraft = { productId, lines: recipeLinesAt(productId, todayStr()).lines.map(l=>({ ingredientId:l.ingredientId, qty:l.qty, mode:l.mode, label:l.label, manualPaid:l.manualPaid, manualYield:l.manualYield })) };
   openModal(`
     <div class="modal-head"><h3>📋 Ficha técnica — ${esc(p.name)}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
     <div class="hint" style="margin-bottom:10px;">O custo completo do pacote = <strong>água + energia</strong> (contas reais de Custos, diluídas por kg produzido) + os <strong>ingredientes</strong> abaixo (base de sabor, embalagem...). Os preços vêm do Estoque, com histórico: mudar um preço vale daqui para frente e não altera margens passadas.</div>
@@ -8856,6 +8878,8 @@ function openRecipeModal(productId){
     <button class="btn btn-ghost btn-sm" onclick="addRecipeLine()">+ Ingrediente</button>
     <button class="btn btn-ghost btn-sm" onclick="addManualRecipeLine()">✍️ + Valor manual</button>
     <div id="recipeTotals" style="margin-top:14px;"></div>
+    <div class="field" style="margin-top:14px;max-width:260px;"><label>Esta versão vale a partir de</label><input id="rc-from" type="date" value="${todayStr()}"></div>
+    <div class="hint" style="margin-bottom:6px;">Margens de datas anteriores continuam usando a ficha que estava vigente na época. Para corrigir um erro do passado, escolha uma data anterior.${(()=>{ const vs = recipeVersionDates(productId); return vs.length ? `<br>Versões salvas: ${vs.map(v=>v==='1900-01-01'?'original':'desde '+fmtDate(v)).join(' · ')}.` : ''; })()}</div>
     <div class="modal-foot">
       ${recipeDraft.lines.length?`<button class="btn btn-danger-ghost" onclick="clearRecipe()">Remover ficha</button>`:''}
       <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
@@ -8919,20 +8943,40 @@ async function saveRecipe(){
       if(!(l.manualPaid>0) || !(l.manualYield>0)){ toast('Nos valores manuais, informe o valor pago e quantos pacotes ele rende', true); return; }
     } else if(!(l.qty>0)){ toast('Informe a quantidade de cada ingrediente (maior que zero)', true); return; }
   }
-  const oldIds = (state.productRecipes||[]).filter(l=>l.productId===pid).map(l=>l.id);
+  const fromRaw = document.getElementById('rc-from')?.value || todayStr();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(fromRaw)){ toast('Informe a data em que esta ficha passa a valer', true); return; }
+  const removeAll = !!recipeDraft.removeAll;
+  const eff = fromRaw;
+  // Versão: apaga só as linhas que já tinham EXATAMENTE essa data de vigência (reedição do mesmo dia);
+  // versões de outras datas ficam intactas. "Remover ficha" apaga todas.
+  const prodLines = (state.productRecipes||[]).filter(l=>l.productId===pid);
+  let oldIds = (removeAll ? prodLines : prodLines.filter(l=>(l.effectiveFrom||'1900-01-01')===eff)).map(l=>l.id);
   // Insere a ficha nova ANTES de apagar a antiga: se algo falhar no meio, a ficha anterior continua intacta.
+  let legacy = false;
   if(lines.length){
-    const { error } = await sb.from('product_recipe_lines').insert(lines.map(l=> l.ingredientId
-      ? { product_id:pid, ingredient_id:l.ingredientId, qty:l.qty, mode:l.mode }
-      : { product_id:pid, ingredient_id:null, qty:1, mode:'per_pack', label:l.label.trim(), manual_paid:l.manualPaid, manual_yield:l.manualYield }));
+    const mk = (withDate)=> lines.map(l=>{
+      const row = l.ingredientId
+        ? { product_id:pid, ingredient_id:l.ingredientId, qty:l.qty, mode:l.mode }
+        : { product_id:pid, ingredient_id:null, qty:1, mode:'per_pack', label:l.label.trim(), manual_paid:l.manualPaid, manual_yield:l.manualYield };
+      if(withDate) row.effective_from = eff;
+      return row;
+    });
+    let { error } = await sb.from('product_recipe_lines').insert(mk(true));
+    if(error && /effective_from/i.test(error.message||'')){
+      // Migração 024 ainda não rodou: salva do jeito antigo (substitui a ficha inteira, sem histórico por data).
+      legacy = true;
+      oldIds = prodLines.map(l=>l.id);
+      ({ error } = await sb.from('product_recipe_lines').insert(mk(false)));
+    }
     if(error){ dbErr(error, 'Erro ao salvar a ficha técnica (as migrações 021 e 022 foram executadas?)'); return; }
   }
   if(oldIds.length){
     const { error } = await sb.from('product_recipe_lines').delete().in('id', oldIds);
     if(error){ dbErr(error, 'Ficha nova salva, mas não consegui remover a antiga'); }
   }
+  if(legacy) toast('Ficha salva sem histórico por data — rode a migração 024 no Supabase para versionar por data', true);
   await loadProductCostData();
-  closeModal(); toast(lines.length ? 'Ficha técnica salva — custo do produto recalculado' : 'Ficha técnica removida'); renderAll();
+  closeModal(); toast(lines.length ? (legacy ? 'Ficha técnica salva' : `Ficha técnica salva — vale a partir de ${fmtDate(eff)}`) : 'Ficha técnica removida'); renderAll();
 }
 
 function updateRecipeTotals(){
@@ -8969,7 +9013,8 @@ function updateRecipeTotals(){
 }
 
 async function clearRecipe(){
-  if(!confirm('Remover a ficha técnica deste produto? Ele volta a usar o custo cadastrado.')) return;
+  if(!confirm('Remover a ficha técnica deste produto? Isso apaga TODAS as versões (inclusive o histórico) e ele volta a usar o custo cadastrado.')) return;
+  recipeDraft.removeAll = true;
   recipeDraft.lines = [];
   await saveRecipe();
 }
@@ -10735,7 +10780,7 @@ async function maybeOpenFirstOrderWizard(leadId){
 function openFirstOrderWizard(clientId){
   wizardClientId = clientId;
   wizardStep = 1;
-  wizardOrderMeta = { discount: 0, paymentMethod: PAYMENT_METHODS[0] };
+  { const _c = state.clients.find(c=>c.id===clientId); wizardOrderMeta = { discount: 0, paymentMethod: PAYMENT_METHODS[0], freight: (_c && _c.freightValue!=null) ? _c.freightValue : 0 }; }
   orderDraftItems = [];
   deliveryDraftItems = [];
   renderWizard();
@@ -10754,8 +10799,10 @@ function renderWizard(){
       ${finished.length===0?'<div class="hint" style="color:var(--warn)">Cadastre produtos acabados no Estoque para usar o assistente.</div>':''}
       <div class="field-row" style="margin-top:12px;">
         <div class="field"><label>Desconto (R$)</label><input id="wz-discount" type="number" step="0.01" value="${wizardOrderMeta.discount}" oninput="refreshWizardOrderTotals()"></div>
+        <div class="field"><label>Frete (R$)</label><input id="wz-freight" type="number" step="0.01" min="0" value="${wizardOrderMeta.freight||0}" oninput="refreshWizardOrderTotals()"></div>
         <div class="field"><label>Forma de pagamento</label><select id="wz-payment">${PAYMENT_METHODS.map(m=>`<option ${m===wizardOrderMeta.paymentMethod?'selected':''}>${m}</option>`).join('')}</select></div>
       </div>
+      <div class="hint" style="margin-top:-4px;">O frete vem calculado pelo cadastro do cliente, mas você pode digitar outro valor.</div>
       <div style="text-align:right;font-size:15px;font-weight:700;margin-top:6px;" id="wizardTotalLine"></div>
       <div class="modal-foot">
         <button class="btn btn-ghost" onclick="skipWizard()">Pular por agora</button>
@@ -10825,13 +10872,14 @@ function refreshWizardOrderTotals(){
   const discountEl = document.getElementById('wz-discount');
   const discount = discountEl ? (parseFloat(discountEl.value)||0) : 0;
   const client = state.clients.find(c=>c.id===wizardClientId);
-  const freight = client && client.freightValue!=null ? client.freightValue : 0;
+  const freightEl = document.getElementById('wz-freight');
+  const freight = freightEl ? Math.max(0, parseFloat(freightEl.value)||0) : (wizardOrderMeta.freight||0);
   const total = Math.max(0,subtotal-discount) + freight;
   const totalLine = document.getElementById('wizardTotalLine');
   if(totalLine){
     totalLine.innerHTML = `
       <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);"><span>Produtos</span><span>${fmtMoney(Math.max(0,subtotal-discount))}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);"><span>🚚 Frete${client&&client.freightValue==null?' (não calculado)':''}</span><span>${fmtMoney(freight)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);"><span>🚚 Frete${client&&client.freightValue==null&&!freight?' (não calculado)':''}</span><span>${fmtMoney(freight)}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;margin-top:4px;padding-top:4px;border-top:1px solid var(--border);"><span>Total</span><span>${fmtMoney(total)}</span></div>
     `;
   }
@@ -10861,6 +10909,9 @@ function wizardNextStep(){
   const discount = Math.round((isNaN(discountRaw)?0:discountRaw) * 100) / 100;
   if(discount < 0){ toast('O desconto não pode ser negativo.', true); return; }
   if(discount > subtotal){ toast(`O desconto (${fmtMoney(discount)}) não pode ser maior que o subtotal dos produtos (${fmtMoney(subtotal)}).`, true); return; }
+  const freightRaw = parseFloat(document.getElementById('wz-freight')?.value);
+  if(!isNaN(freightRaw) && freightRaw < 0){ toast('O frete não pode ser negativo.', true); return; }
+  wizardOrderMeta.freight = Math.round((isNaN(freightRaw)?0:freightRaw) * 100) / 100;
   wizardOrderMeta.discount = discount;
   wizardOrderMeta.paymentMethod = document.getElementById('wz-payment').value;
   wizardStep = 2;
@@ -10879,7 +10930,7 @@ async function finishWizard(){
     return;
   }
   const client = state.clients.find(c=>c.id===wizardClientId);
-  const freightAmount = client && client.freightValue!=null ? client.freightValue : 0;
+  const freightAmount = wizardOrderMeta.freight!=null ? wizardOrderMeta.freight : (client && client.freightValue!=null ? client.freightValue : 0);
   const total = Math.max(0, subtotal - wizardOrderMeta.discount) + freightAmount;
   const _btn = lockButton();
 
@@ -15028,7 +15079,7 @@ function renderRelatorios(){
   document.getElementById('relTo').value = relTo;
 
   const pedidosEntregues = state.orders.filter(o=>o.status==='entregue' && o.deliveredAt && o.deliveredAt>=relFrom && o.deliveredAt<=relTo);
-  const pacotesVendidos = pedidosEntregues.reduce((s,o)=>s+o.items.reduce((a,i)=>a+i.qty,0),0);
+  const pacotesVendidos = packBreakdown(pedidosEntregues).p3.qty; // só pacotes de 3kg (detalhe por tipo ao clicar)
   const faturamento = pedidosEntregues.reduce((s,o)=>s+o.total,0);
   const ticketMedio = pedidosEntregues.length ? faturamento/pedidosEntregues.length : 0;
 
@@ -15055,6 +15106,8 @@ function renderRelatorios(){
 function openRelPacotesDetail(){
   const pedidos = state.orders.filter(o=>o.status==='entregue' && o.deliveredAt && o.deliveredAt>=relFrom && o.deliveredAt<=relTo)
     .sort((a,b)=> b.deliveredAt.localeCompare(a.deliveredAt));
+  openPacotesBreakdownDetail(pedidos, `${fmtDate(relFrom)} até ${fmtDate(relTo)} — ${pedidos.length} pedido(s) entregue(s), separados por tipo de produto.`);
+  return;
   const rows = pedidos.map(o=>{
     const c = state.clients.find(x=>x.id===o.clientId);
     const pacotes = o.items.reduce((a,i)=>a+i.qty,0);
