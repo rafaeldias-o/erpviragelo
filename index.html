@@ -3705,11 +3705,27 @@ function renderProdutosStats(){
   box.innerHTML = [
     card('📦','#DBEAFE', all.length, 'Produtos cadastrados', `Ativos: ${ativos.length}`),
     card('📈','#DCFCE7', fmtKgNum(produzidoHoje)+' kg', 'Produzido hoje', 'Ver produção →', "switchView('producao')"),
-    card('🥧','#FEF3C7', estoqueTotal+' un', 'Estoque total', 'Disponível'),
+    card('🥧','#FEF3C7', estoqueTotal+' un', 'Estoque total', 'Ver por produto →', 'openEstoqueProdutosDetail()'),
     card('🏷️','#F3E8FF', fmtMoney(custoMedio), 'Custo médio unit.', 'Todos os produtos'),
     card('🛒','#FFE4E6', fmtMoney(precoMedio), 'Preço médio de venda', 'Todos os produtos'),
     card('📈','#DCFCE7', margemMedia.toFixed(1)+'%', 'Margem média', 'Todos os produtos'),
   ].join('');
+}
+// Detalhe do card "Estoque total" em Produtos: unidades, kg, custo e valor potencial de venda por produto.
+function openEstoqueProdutosDetail(){
+  const all = state.stockItems.filter(p=>p.category==='produto_acabado').slice().sort((a,b)=>(Number(b.qty)||0)-(Number(a.qty)||0));
+  const cc = costContext(todayStr());
+  let tUn=0, tKg=0, tCusto=0, tVenda=0;
+  const rows = all.map(p=>{
+    const qty = Number(p.qty)||0, w = Number(p.weightKg)||0;
+    const cost = cc.unitCost(p).cost;
+    const kg = qty*w, custo = qty*cost, venda = qty*(Number(p.salePrice)||0);
+    tUn+=qty; tKg+=kg; tCusto+=custo; tVenda+=venda;
+    const inativo = p.active===false ? ' <span style="color:var(--muted);font-size:11px;">(inativo)</span>' : '';
+    return [esc(p.name)+inativo, qty+' un', w? fmtKgNum(kg)+' kg':'—', fmtMoney(custo), fmtMoney(venda)];
+  });
+  rows.push(['<strong>Total</strong>', `<strong>${tUn} un</strong>`, `<strong>${fmtKgNum(tKg)} kg</strong>`, `<strong>${fmtMoney(tCusto)}</strong>`, `<strong>${fmtMoney(tVenda)}</strong>`]);
+  openRecordListModal('Estoque por produto', '🥧', 'Produtos acabados em estoque agora. Custo = custo unitário atual × unidades; Venda = preço de venda × unidades.', ['Produto','Estoque','Peso total','Custo do estoque','Valor de venda'], rows);
 }
 function produtoCardHtml(p){
   const _uc = costContext(todayStr()).unitCost(p);
