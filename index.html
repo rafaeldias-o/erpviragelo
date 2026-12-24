@@ -1316,6 +1316,7 @@ tr:last-child td{border-bottom:none;}
 
         <div class="two-col two-col-sidebar" style="align-items:start;">
           <div class="panel" style="position:sticky;top:16px;">
+            <div class="field" style="margin-bottom:8px;"><select id="clientCityFilter" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:8px;font-size:12.5px;font-family:inherit;" onchange="document.getElementById('clientBairroFilter').value=''; clientGradePage=1; clientListPage=1; clientBairroPages={}; renderClientsTable()"><option value="">Todas as cidades</option></select></div>
             <div class="field" style="margin-bottom:10px;"><select id="clientBairroFilter" style="width:100%;border:1px solid var(--border);border-radius:8px;padding:8px;font-size:12.5px;font-family:inherit;" onchange="renderClientsTable()"><option value="">Todos os bairros</option></select></div>
             <div id="clientBairroSidebar"></div>
           </div>
@@ -11327,6 +11328,8 @@ function setClientTypeTab(tab){
   document.getElementById('clientesTabHint').textContent = hints[tab];
   const bairroFilter = document.getElementById('clientBairroFilter');
   if(bairroFilter) bairroFilter.value = '';
+  const cityFilterReset = document.getElementById('clientCityFilter');
+  if(cityFilterReset) cityFilterReset.value = '';
   clientBairroPages = {};
   clientGradePage = 1;
   clientListPage = 1;
@@ -11443,9 +11446,25 @@ function renderClientsTable(){
 
   renderClientesSummaryStats(byType);
 
-  // Atualiza as opções do filtro de bairro com o que existe dentro do tipo de cliente atual
+  // Filtro de cidade: opções vêm dos clientes do tipo atual; escolher uma cidade restringe também a lista de bairros.
+  const CITY_NONE = '__sem_cidade__';
+  const citySel = document.getElementById('clientCityFilter');
+  const cityOf = c => (c.city||'').trim();
+  const cityCounts = {};
+  byType.forEach(c=>{ const k = cityOf(c) || CITY_NONE; cityCounts[k] = (cityCounts[k]||0)+1; });
+  const cityKeys = Object.keys(cityCounts).sort((a,b)=> a===CITY_NONE?1:b===CITY_NONE?-1:a.localeCompare(b));
+  let cityFilter = citySel ? citySel.value : '';
+  if(cityFilter && !cityCounts[cityFilter]) cityFilter = ''; // cidade sem clientes nesta aba: volta para "todas"
+  if(citySel){
+    citySel.innerHTML = '<option value="">Todas as cidades</option>' + cityKeys.map(k=>`<option value="${esc(k)}" ${cityFilter===k?'selected':''}>${k===CITY_NONE?'Sem cidade cadastrada':esc(k)} (${cityCounts[k]})</option>`).join('');
+    citySel.style.display = cityKeys.length>1 || cityFilter ? '' : 'none';
+  }
+  const inCity = c => !cityFilter || (cityOf(c) || CITY_NONE)===cityFilter;
+  const byTypeCity = byType.filter(inCity);
+
+  // Atualiza as opções do filtro de bairro com o que existe dentro do tipo de cliente (e da cidade) atual
   const bairroCounts = {};
-  byType.forEach(c=>{ const k = c.neighborhood || 'Sem bairro cadastrado'; bairroCounts[k] = (bairroCounts[k]||0)+1; });
+  byTypeCity.forEach(c=>{ const k = c.neighborhood || 'Sem bairro cadastrado'; bairroCounts[k] = (bairroCounts[k]||0)+1; });
   const bairroKeys = Object.keys(bairroCounts).sort((a,b)=> a==='Sem bairro cadastrado'?1:b==='Sem bairro cadastrado'?-1:a.localeCompare(b));
   if(bairroSel){
     const current = bairroSel.value;
@@ -11461,6 +11480,7 @@ function renderClientsTable(){
   }
 
   let list = byType.filter(c => c.name.toLowerCase().includes(q) || (c.company||'').toLowerCase().includes(q));
+  if(cityFilter) list = list.filter(inCity);
   if(bairroFilter) list = list.filter(c => c.neighborhood===bairroFilter);
 
   const wrap = document.getElementById('clientsTableWrap');
