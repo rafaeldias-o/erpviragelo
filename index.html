@@ -529,7 +529,10 @@ tr:last-child td{border-bottom:none;}
             <div id="dashTasksWrap"></div>
           </div>
         </div>
-        <div class="panel" id="dashMonthRace"></div>
+        <div class="two-col two-col-equal">
+          <div class="panel" id="dashMonthRace"></div>
+          <div class="panel" id="dashVsSelf"></div>
+        </div>
       </section>
 
       <!-- CENTRAL DE NOTIFICAÇÕES -->
@@ -12865,7 +12868,7 @@ function monthRaceData(now){
   const curK = key(y,m), prevK = m===0 ? key(y-1,11) : key(y,m-1), lyK = key(y-1,m);
   let bestK = null, bestV = 0;
   Object.keys(byMonth).forEach(mk=>{ if(mk===curK) return; const v = byMonth[mk].reduce((s,x)=>s+x,0); if(v>bestV){ bestV=v; bestK=mk; } });
-  return { day, curK, prevK, lyK, bestK, cur:cum(curK)||new Array(32).fill(0), prev:cum(prevK), ly:cum(lyK), best:bestK?cum(bestK):null };
+  return { byMonth, day, curK, prevK, lyK, bestK, cur:cum(curK)||new Array(32).fill(0), prev:cum(prevK), ly:cum(lyK), best:bestK?cum(bestK):null };
 }
 function monthRaceLabel(mk){
   const mn = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
@@ -12929,6 +12932,44 @@ function renderMonthRace(){
     ${svg}
     <div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 12px;">${legend}</div>
     <ul style="margin:0;padding:12px 14px 12px 30px;background:var(--surface-2);border-radius:10px;font-size:12.5px;line-height:1.6;">${bullets.map(b=>`<li style="margin-bottom:4px;">${b}</li>`).join('')}</ul>`;
+}
+// "Você vs. você mesmo" (Início): mês atual parcial x melhor mês, mês anterior, médias de 6/12 meses e mesmo mês do ano passado.
+// Médias usam só meses completos anteriores ao atual e só a partir do primeiro mês com faturamento (não diluem com meses sem histórico).
+function renderVsSelf(){
+  const box = document.getElementById('dashVsSelf');
+  if(!box) return;
+  const now = new Date();
+  const R = monthRaceData(now);
+  const day = R.day;
+  const tot = mk=> R.byMonth[mk] ? R.byMonth[mk].reduce((s,x)=>s+x,0) : 0;
+  const atDay = mk=> R.byMonth[mk] ? R.byMonth[mk].slice(1,day+1).reduce((s,x)=>s+x,0) : 0;
+  const pad = n=>String(n).padStart(2,'0');
+  const firstMk = Object.keys(R.byMonth).filter(mk=>tot(mk)>0).sort()[0] || null;
+  const lastN = n=>{ const out=[]; let y=now.getFullYear(), m=now.getMonth(); for(let i=0;i<n;i++){ m--; if(m<0){m=11;y--;} const mk=`${y}-${pad(m+1)}`; if(firstMk && mk>=firstMk) out.unshift(mk); } return out; };
+  const avgCard = (n)=>{
+    const ms = lastN(n);
+    if(!ms.length) return {value:null, note:'sem fechamentos ainda'};
+    const avg = ms.reduce((s,mk)=>s+tot(mk),0)/ms.length;
+    const a = monthRaceLabel(ms[0]), b = monthRaceLabel(ms[ms.length-1]);
+    const rng = ms.length===1 ? b : (a.slice(-2)===b.slice(-2) ? a.slice(0,3)+'–'+b : a+'–'+b);
+    return {value:avg, note:`fechamentos ${rng}${ms.length<n?` (só ${ms.length} mês${ms.length>1?'es':''} com histórico)`:''}`};
+  };
+  const tile = (label, value, note, hl)=>`<div style="border:${hl?'2px solid #2563EB':'1px solid var(--border)'};border-radius:12px;padding:12px 14px;background:var(--surface);">
+    <div style="font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:6px;">${label}</div>
+    <div style="font-size:20px;font-weight:800;color:var(--accent);margin-bottom:4px;">${value===null?'—':fmtMoney(value)}</div>
+    <div style="font-size:11.5px;color:var(--muted);">${note}</div></div>`;
+  const closed = (mk)=> tot(mk)>0 ? `fechamento completo · no dia ${day}: ${fmtMoney(atDay(mk))}` : 'sem faturamento nesse mês';
+  const a6 = avgCard(6), a12 = avgCard(12);
+  const tiles = [
+    tile(`${monthRaceLabel(R.curK).toUpperCase()} ATÉ O DIA ${day}`, tot(R.curK), 'mês atual, parcial', true),
+    R.bestK ? tile(`MELHOR MÊS · ${monthRaceLabel(R.bestK).toUpperCase()}`, tot(R.bestK), closed(R.bestK)) : tile('MELHOR MÊS', null, 'sem histórico ainda'),
+    tile(`MÊS ANTERIOR · ${monthRaceLabel(R.prevK).toUpperCase()}`, tot(R.prevK), closed(R.prevK)),
+    tile('MÉDIA 6 MESES', a6.value, a6.note),
+    tile('MÉDIA 12 MESES', a12.value, a12.note),
+    tile(`MESMO MÊS ANO PASSADO · ${monthRaceLabel(R.lyK).toUpperCase()}`, tot(R.lyK), closed(R.lyK)),
+  ];
+  box.innerHTML = `<div class="panel-head"><div class="section-title">🪞 Você vs. você mesmo</div></div>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">${tiles.join('')}</div>`;
 }
 function renderDashboard(){
   renderCoberturaEstoque();
@@ -13032,6 +13073,7 @@ function renderDashboard(){
   const lm = document.getElementById('dashMarginInsightsCard');
   if(lm) renderFinMarginInsightsCard('dashMarginInsightsCard');
   try{ renderMonthRace(); }catch(e){ console.warn('monthRace', e); }
+  try{ renderVsSelf(); }catch(e){ console.warn('vsSelf', e); }
   renderDashTasks();
 }
 // Versão compacta do painel de Tarefas (mesma lógica/ações da Central de Notificações), pro usuário não
