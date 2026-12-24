@@ -4667,6 +4667,9 @@ function openOrderModal(id, presetClientId){
     currentOrderModalId = id || null;
     const preClient = o ? state.clients.find(c=>c.id===o.clientId) : (presetClientId ? state.clients.find(c=>c.id===presetClientId) : null);
     orderClientMode = (preClient && preClient.clientType==='pontual') ? 'evento' : 'recorrente';
+    // Frete inicial: pedido existente mantém o que está gravado; pedido novo sugere o frete calculado do cliente (editável).
+    const firstClient = preClient || orderClientsFor(orderClientMode)[0] || null;
+    const initialFreight = o ? (o.freightAmount||0) : (firstClient && firstClient.freightValue!=null ? firstClient.freightValue : 0);
     orderDraftItems = o ? JSON.parse(JSON.stringify(o.items)) : [];
     if(state.clients.length===0){
       openModal(`<div class="modal-head"><h3>Novo pedido</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>${emptyState('Cadastre um cliente antes de criar um pedido.','Ir para Clientes',"closeModal(); switchView('clientes');")}`);
@@ -4681,7 +4684,7 @@ function openOrderModal(id, presetClientId){
       <div class="field">
         <label>Cliente</label>
         <div style="display:flex;gap:8px;">
-          <select id="o-client" onchange="refreshOrderTotals()" style="flex:1;">${orderClientOptionsHtml(orderClientMode, o?o.clientId:presetClientId)}</select>
+          <select id="o-client" onchange="onOrderClientChange()" style="flex:1;">${orderClientOptionsHtml(orderClientMode, o?o.clientId:presetClientId)}</select>
           <button type="button" id="o-client-mode-btn" class="btn btn-ghost btn-sm" style="white-space:nowrap;" onclick="toggleOrderClientMode()">${orderClientMode==='evento'?'← Clientes recorrentes':'Clientes evento'}</button>
           <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;" onclick="openClientModalFromOrder()">+ Cadastrar cliente</button>
         </div>
@@ -4689,8 +4692,9 @@ function openOrderModal(id, presetClientId){
       </div>
       <div id="orderItemsWrap"></div>
       <button class="btn btn-ghost btn-sm" onclick="addOrderItemRow()">+ Adicionar item</button>
-      <div class="field-row" style="margin-top:12px;">
+      <div class="field-row3" style="margin-top:12px;">
         <div class="field"><label>Desconto (R$)</label><input id="o-discount" type="number" step="0.01" min="0" value="${o?o.discount:0}" oninput="refreshOrderTotals()"></div>
+        <div class="field"><label>Frete (R$)</label><input id="o-freight" type="number" step="0.01" min="0" value="${initialFreight}" oninput="refreshOrderTotals()" title="Sugerido pelo cadastro do cliente; pode ajustar. Entra no total do pedido."></div>
         <div class="field"><label>Forma de pagamento</label><select id="o-payment">${PAYMENT_METHODS.map(m=>`<option ${o&&o.paymentMethod===m?'selected':''}>${m}</option>`).join('')}</select></div>
       </div>
       <div class="field"><label>Status</label><select id="o-status">${ORDER_STATUSES.map(s=>`<option value="${s.v}" ${o&&o.status===s.v?'selected':(!o&&s.v==='orcamento'?'selected':'')}>${s.label}</option>`).join('')}</select></div>
@@ -4807,6 +4811,14 @@ function applyOrderClientMode(mode, selectedId){
   const btn = document.getElementById('o-client-mode-btn'); if(btn) btn.textContent = mode==='evento' ? '← Clientes recorrentes' : 'Clientes evento';
   const hint = document.getElementById('o-client-hint');
   if(hint) hint.textContent = (mode==='evento' ? 'Mostrando só clientes de evento (compra avulsa).' : 'Mostrando clientes recorrentes. Cliente de evento? Toque em "Clientes evento".') + ' Não achou? Cadastre um novo sem perder os itens já adicionados abaixo.';
+  onOrderClientChange();
+}
+// Ao trocar de cliente, o frete volta a ser o valor calculado desse cliente (continua editável).
+function onOrderClientChange(){
+  const clientEl = document.getElementById('o-client');
+  const client = clientEl ? state.clients.find(c=>c.id===clientEl.value) : null;
+  const freightEl = document.getElementById('o-freight');
+  if(freightEl) freightEl.value = client && client.freightValue!=null ? client.freightValue : 0;
   refreshOrderTotals();
 }
 function toggleOrderClientMode(){ applyOrderClientMode(orderClientMode==='evento' ? 'recorrente' : 'evento', null); }
@@ -4819,6 +4831,7 @@ function openClientModalFromOrder(){
     orderId: currentOrderModalId,
     items: JSON.parse(JSON.stringify(orderDraftItems)),
     discount: parseFloat(document.getElementById('o-discount')?.value)||0,
+    freight: document.getElementById('o-freight')?.value ?? null,
     payment: document.getElementById('o-payment')?.value || null,
     status: document.getElementById('o-status')?.value || null,
   };
@@ -4837,6 +4850,7 @@ function resumeOrderModalFromClient(newClientId){
   const clientEl = document.getElementById('o-client');
   if(clientEl && newClientId) setOrderClientSelection(newClientId);
   const discountEl = document.getElementById('o-discount'); if(discountEl) discountEl.value = pending.discount;
+  const freightElR = document.getElementById('o-freight'); if(freightElR && pending.freight!=null && !newClientId) freightElR.value = pending.freight;
   const paymentEl = document.getElementById('o-payment'); if(paymentEl && pending.payment) paymentEl.value = pending.payment;
   const statusEl = document.getElementById('o-status'); if(statusEl && pending.status) statusEl.value = pending.status;
   refreshOrderTotals();
@@ -4880,14 +4894,16 @@ function refreshOrderTotals(){
   const discount = discountEl ? (parseFloat(discountEl.value)||0) : 0;
   const clientEl = document.getElementById('o-client');
   const client = clientEl ? state.clients.find(c=>c.id===clientEl.value) : null;
-  const freight = client && client.freightValue!=null ? client.freightValue : 0;
+  const freightEl = document.getElementById('o-freight');
+  const freightRaw = freightEl ? parseFloat(freightEl.value) : NaN;
+  const freight = freightEl ? (isNaN(freightRaw) ? 0 : Math.max(0, freightRaw)) : (client && client.freightValue!=null ? client.freightValue : 0);
   const discountInvalid = discount < 0 || discount > subtotal;
   const total = Math.max(0, subtotal - discount) + freight;
   const totalLine = document.getElementById('orderTotalLine');
   if(totalLine){
     totalLine.innerHTML = `
       <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);"><span>Produtos</span><span>${fmtMoney(Math.max(0,subtotal-discount))}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);"><span>🚚 Frete${client&&client.freightValue==null?' (não calculado)':''}</span><span>${fmtMoney(freight)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);"><span>🚚 Frete${client&&client.freightValue==null&&!freight?' (não calculado — informe acima)':''}</span><span>${fmtMoney(freight)}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:700;margin-top:4px;padding-top:4px;border-top:1px solid var(--border);"><span>Total</span><span>${fmtMoney(total)}</span></div>
       ${discountInvalid ? `<div class="hint" style="color:var(--danger);margin-top:4px;">⚠️ Desconto inválido — não pode ser negativo nem maior que o subtotal (${fmtMoney(subtotal)}). Corrija antes de salvar.</div>` : ''}
     `;
@@ -5532,8 +5548,11 @@ async function saveOrder(id){
   const paymentMethod = document.getElementById('o-payment').value;
   const desiredStatus = document.getElementById('o-status').value;
   const client = state.clients.find(c=>c.id===clientId);
-  const freightAmount = client && client.freightValue!=null ? client.freightValue : 0;
-  const total = Math.max(0, Math.round((subtotal-discount) * 100) / 100) + freightAmount;
+  const freightEl = document.getElementById('o-freight');
+  const freightRaw = freightEl ? parseFloat(freightEl.value) : NaN;
+  if(freightEl && !isNaN(freightRaw) && freightRaw < 0){ toast('O frete não pode ser negativo.', true); return; }
+  const freightAmount = freightEl ? Math.round((isNaN(freightRaw)?0:freightRaw) * 100) / 100 : (client && client.freightValue!=null ? client.freightValue : 0);
+  const total = Math.round((Math.max(0, Math.round((subtotal-discount) * 100) / 100) + freightAmount) * 100) / 100;
   const needsFulfillStep = desiredStatus === 'entregue'; // a baixa de estoque e a receita só disparam numa transição real de status (trigger do banco)
   let orderId;
   let justFulfilled = false;
