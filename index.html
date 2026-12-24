@@ -2481,6 +2481,7 @@ let currentVisitasTab = 'regioes';
 let selectedVisitCityId = null;
 let currentStockTab = 'produto_acabado';
 let orderDraftItems = [];
+let orderClientMode = 'recorrente'; // lista do seletor de cliente no pedido: 'recorrente' (padrão) ou 'evento' (pontual)
 let currentOrderModalId = null;
 // Guarda o rascunho do pedido (itens, desconto, forma de pagamento, status) enquanto o usuário sai
 // pra cadastrar um cliente novo direto do "Novo pedido" — consumido por resumeOrderModalFromClient()
@@ -4664,6 +4665,8 @@ function openOrderModal(id, presetClientId){
     if(o && o.status==='entregue'){ openOrderReadOnlyModal(o); return; }
     const finished = state.stockItems.filter(p=>p.category==='produto_acabado');
     currentOrderModalId = id || null;
+    const preClient = o ? state.clients.find(c=>c.id===o.clientId) : (presetClientId ? state.clients.find(c=>c.id===presetClientId) : null);
+    orderClientMode = (preClient && preClient.clientType==='pontual') ? 'evento' : 'recorrente';
     orderDraftItems = o ? JSON.parse(JSON.stringify(o.items)) : [];
     if(state.clients.length===0){
       openModal(`<div class="modal-head"><h3>Novo pedido</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>${emptyState('Cadastre um cliente antes de criar um pedido.','Ir para Clientes',"closeModal(); switchView('clientes');")}`);
@@ -4678,10 +4681,11 @@ function openOrderModal(id, presetClientId){
       <div class="field">
         <label>Cliente</label>
         <div style="display:flex;gap:8px;">
-          <select id="o-client" onchange="refreshOrderTotals()" style="flex:1;">${state.clients.map(c=>`<option value="${c.id}" ${(o&&o.clientId===c.id)||(!o&&presetClientId===c.id)?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
+          <select id="o-client" onchange="refreshOrderTotals()" style="flex:1;">${orderClientOptionsHtml(orderClientMode, o?o.clientId:presetClientId)}</select>
+          <button type="button" id="o-client-mode-btn" class="btn btn-ghost btn-sm" style="white-space:nowrap;" onclick="toggleOrderClientMode()">${orderClientMode==='evento'?'← Clientes recorrentes':'Clientes evento'}</button>
           <button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;" onclick="openClientModalFromOrder()">+ Cadastrar cliente</button>
         </div>
-        <div class="hint" style="margin-top:4px;">Não achou o cliente na lista? Cadastre um novo sem perder os itens já adicionados abaixo.</div>
+        <div class="hint" id="o-client-hint" style="margin-top:4px;">${orderClientMode==='evento'?'Mostrando só clientes de evento (compra avulsa).':'Mostrando clientes recorrentes. Cliente de evento? Toque em "Clientes evento".'} Não achou? Cadastre um novo sem perder os itens já adicionados abaixo.</div>
       </div>
       <div id="orderItemsWrap"></div>
       <button class="btn btn-ghost btn-sm" onclick="addOrderItemRow()">+ Adicionar item</button>
@@ -4787,6 +4791,29 @@ async function estornarPedido(orderId){
 // desconto, pagamento, status) e abre o cadastro completo de cliente (recorrente/pontual, freezer etc.)
 // por cima. Como o sistema só permite um modal por vez, o pedido "desaparece" temporariamente — por isso
 // capturamos tudo aqui pra reconstruir exatamente onde parou assim que o cliente for salvo (ou cancelado).
+// Lista de clientes do novo pedido: recorrentes primeiro; "Clientes evento" (cadastro com tipo "Pontual") em lista à parte.
+function orderClientsFor(mode){
+  return state.clients.filter(c=> mode==='evento' ? c.clientType==='pontual' : c.clientType!=='pontual');
+}
+function orderClientOptionsHtml(mode, selectedId){
+  const list = orderClientsFor(mode);
+  if(!list.length) return `<option value="">${mode==='evento'?'Nenhum cliente de evento cadastrado':'Nenhum cliente recorrente cadastrado'}</option>`;
+  return list.map(c=>`<option value="${c.id}" ${c.id===selectedId?'selected':''}>${esc(c.name)}</option>`).join('');
+}
+function applyOrderClientMode(mode, selectedId){
+  orderClientMode = mode;
+  const sel = document.getElementById('o-client'); if(!sel) return;
+  sel.innerHTML = orderClientOptionsHtml(mode, selectedId||null);
+  const btn = document.getElementById('o-client-mode-btn'); if(btn) btn.textContent = mode==='evento' ? '← Clientes recorrentes' : 'Clientes evento';
+  const hint = document.getElementById('o-client-hint');
+  if(hint) hint.textContent = (mode==='evento' ? 'Mostrando só clientes de evento (compra avulsa).' : 'Mostrando clientes recorrentes. Cliente de evento? Toque em "Clientes evento".') + ' Não achou? Cadastre um novo sem perder os itens já adicionados abaixo.';
+  refreshOrderTotals();
+}
+function toggleOrderClientMode(){ applyOrderClientMode(orderClientMode==='evento' ? 'recorrente' : 'evento', null); }
+function setOrderClientSelection(clientId){
+  const c = state.clients.find(x=>x.id===clientId); if(!c) return;
+  applyOrderClientMode(c.clientType==='pontual' ? 'evento' : 'recorrente', clientId);
+}
 function openClientModalFromOrder(){
   pendingOrderClientReturn = {
     orderId: currentOrderModalId,
@@ -4808,7 +4835,7 @@ function resumeOrderModalFromClient(newClientId){
   orderDraftItems = pending.items;
   renderOrderItems();
   const clientEl = document.getElementById('o-client');
-  if(clientEl && newClientId) clientEl.value = newClientId;
+  if(clientEl && newClientId) setOrderClientSelection(newClientId);
   const discountEl = document.getElementById('o-discount'); if(discountEl) discountEl.value = pending.discount;
   const paymentEl = document.getElementById('o-payment'); if(paymentEl && pending.payment) paymentEl.value = pending.payment;
   const statusEl = document.getElementById('o-status'); if(statusEl && pending.status) statusEl.value = pending.status;
@@ -5831,6 +5858,8 @@ function openTransactionModal(id, forceType){
   const cats = state.financialCategories.filter(c=>c.type===effectiveType && (c.status==='ativa' || c.id===(t&&t.categoryId)));
   const accounts = state.financialAccounts.filter(a=>a.status==='ativa' || a.id===(t&&t.accountId));
   const suppliers = state.suppliers;
+  const linkedCost = t ? (state.monthlyCosts||[]).find(c=>c.transactionId===t.id) : null;
+  const costBlockHtml = (!isReceitaType) ? txCostBlockHtml(linkedCost, t) : '';
   openModal(`
     <div class="modal-head"><h3>${t?(isReceitaType?'Editar receita':'Editar despesa'):(isReceitaType?'Nova receita (manual)':'Nova despesa / conta a pagar')}</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
     <input type="hidden" id="t-newtype" value="${effectiveType}">
@@ -5838,9 +5867,10 @@ function openTransactionModal(id, forceType){
     ${(!t && isReceitaType)?'<div class="hint" style="margin-bottom:10px;">Receita avulsa, que não veio de um pedido (ex: aporte, ajuste, venda fora do sistema) — fica marcada como "Receita manual" pra diferenciar das receitas automáticas de venda.</div>':''}
     <div class="field"><label>Descrição</label><input id="t-desc" value="${t?esc(t.description):''}" placeholder="${isReceitaType?'Ex: Aporte, ajuste, venda externa...':'Ex: Conta de luz, manutenção...'}" ${locked?'disabled':''}></div>
     <div class="field-row">
-      <div class="field"><label>Valor (R$)</label><input id="t-amount" type="number" step="0.01" value="${t?t.amount:''}" placeholder="0,00" ${locked?'disabled':''}></div>
-      <div class="field"><label>Categoria</label><select id="t-cat">${cats.length?cats.map(c=>`<option value="${c.id}" ${t&&t.categoryId===c.id?'selected':''}>${esc(categoryFullLabel(c))}</option>`).join(''):'<option value="">Nenhuma categoria cadastrada</option>'}</select></div>
+      <div class="field"><label>Valor (R$)</label><input id="t-amount" type="number" step="0.01" value="${t?t.amount:''}" placeholder="0,00" oninput="onTxAmountInput()" ${locked?'disabled':''}></div>
+      <div class="field"><label>Categoria</label>${categorySelectHtml('t-cat', cats, t&&t.categoryId, effectiveType, 'onTxCategoryChange()')}</div>
     </div>
+    ${costBlockHtml}
     <div class="field-row">
       <div class="field"><label>Pago com qual conta? (caixa, banco...)</label><select id="t-account" onchange="onTxAccountChange()">${accounts.length?accounts.map(a=>`<option value="${a.id}" ${t&&t.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join(''):'<option value="">Nenhuma conta cadastrada</option>'}</select></div>
       <div class="field"><label>Centro de custo</label><select id="t-costcenter"><option value="">—</option>${state.costCenters.map(c=>`<option value="${c.id}" ${t&&t.costCenterId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
@@ -5887,6 +5917,7 @@ function openTransactionModal(id, forceType){
     </div>
   `);
   onTxAccountChange();
+  onTxCategoryChange();
 }
 // Cada tipo de conta só aceita ser paga/recebida de um jeito na vida real — Caixa (dinheiro físico) só em
 // espécie, Maquininha só em cartão, Pix só via Pix. Trava a "Forma de pagamento" pra mostrar só as opções
@@ -5988,6 +6019,10 @@ async function saveTransaction(id){
     const supplierSel = document.getElementById('t-supplier');
     data.supplier_id = supplierSel ? (supplierSel.value || null) : null;
   }
+  // Se a categoria é luz/água e o bloco "Custos" está ligado, valida tudo ANTES de salvar o lançamento
+  // (assim nunca fica um lançamento salvo e o custo faltando por erro de preenchimento).
+  const costPlan = collectTxCostPlan(id);
+  if(costPlan && costPlan.error){ toast(costPlan.error, true); return; }
   const _btn = lockButton();
 
   if(id){
@@ -6011,6 +6046,7 @@ async function saveTransaction(id){
     const { error } = await sb.from('transactions').update(data).eq('id', id);
     if(error){ dbErr(error, 'Erro ao salvar lançamento'); unlockButton(_btn); return; }
     if(historyRows.length) await sb.from('transaction_history').insert(historyRows);
+    await applyTxCostPlan(id, costPlan);
     closeModal(); toast('Lançamento atualizado'); await loadAll(); renderAll();
     return;
   }
@@ -6034,8 +6070,9 @@ async function saveTransaction(id){
     closeModal(); toast(`${totalInstallments} parcelas geradas`); await loadAll(); renderAll();
     return;
   }
-  const { error } = await sb.from('transactions').insert({ ...data, type:newType });
+  const { data: newTx, error } = await sb.from('transactions').insert({ ...data, type:newType }).select('id').single();
   if(error){ dbErr(error, `Erro ao salvar ${newType==='receita'?'receita':'despesa'}`); unlockButton(_btn); return; }
+  if(newTx) await applyTxCostPlan(newTx.id, costPlan);
   closeModal(); toast(`${newType==='receita'?'Receita':'Despesa'} salva`); await loadAll(); renderAll();
 }
 async function duplicateTransaction(id){
@@ -6055,6 +6092,7 @@ async function cancelTransaction(id){
   const { error } = await sb.from('transactions').update({ status:'cancelado' }).eq('id', id);
   if(error){ dbErr(error, 'Erro ao cancelar lançamento'); return; }
   await sb.from('transaction_history').insert({ transaction_id:id, field_name:'Status', old_value:'ativo', new_value:'Cancelado', changed_by: myUser?.id||null });
+  await removeLinkedTxCost(id);
   closeModal(); toast('Lançamento cancelado'); await loadAll(); renderAll();
 }
 async function openTransactionHistoryModal(id){
@@ -6089,6 +6127,7 @@ async function deleteTransaction(id){
   if(!confirm('Tem certeza que deseja excluir esta despesa?')) return;
   const { error } = await sb.from('transactions').update({ deleted_at: new Date().toISOString() }).eq('id', id);
   if(error){ dbErr(error, 'Erro ao excluir despesa'); return; }
+  await removeLinkedTxCost(id);
   closeModal(); await loadAll(); renderAll();
 }
 
@@ -8065,7 +8104,7 @@ async function loadMonthlyCosts(){
       id:r.id, category:r.category, periodStart:r.period_start, periodEnd:r.period_end,
       amountTotal:Number(r.amount_total), amountFixed:Number(r.amount_fixed)||0,
       productionSharePct: r.production_share_pct!=null ? Number(r.production_share_pct) : 100,
-      notes:r.notes||''
+      notes:r.notes||'', transactionId: r.transaction_id || null
     }));
   } catch(e){
     console.warn('Falha ao carregar custos mensais:', e);
@@ -8200,7 +8239,7 @@ function renderCustosView(){
     const sp = mcSplit(b);
     const kg = kgProducedBetween(b.periodStart, b.periodEnd);
     return `<tr>
-      <td>${esc(costCategoryLabel(b.category))}</td>
+      <td>${esc(costCategoryLabel(b.category))}${b.transactionId?' <span class="badge badge-muted" title="Veio de um lançamento do Financeiro">🔗 Financeiro</span>':''}</td>
       <td>${fmtDate(b.periodStart)} a ${fmtDate(b.periodEnd)}</td>
       <td style="text-align:right;">${fmtMoney(b.amountTotal)}</td>
       <td style="text-align:right;">${fmtMoney(sp.fixed)}</td>
@@ -8343,6 +8382,129 @@ async function deleteMonthlyCost(id){
   if(error){ dbErr(error, 'Erro ao excluir'); return; }
   toast('Conta excluída');
   await loadMonthlyCosts(); renderCustosView(); renderFinMarginInsightsCard();
+}
+
+
+// ---- Seletor de categoria com criação rápida ("+ Categoria") — não fecha nem recarrega o formulário ----
+function categorySelectHtml(selId, cats, selectedId, type, onchangeJs){
+  const opts = cats.length ? cats.map(c=>`<option value="${c.id}" ${selectedId===c.id?'selected':''}>${esc(categoryFullLabel(c))}</option>`).join('') : '<option value="">Nenhuma categoria cadastrada</option>';
+  const canAdd = canWrite('financeiro');
+  return `<div style="display:flex;gap:6px;"><select id="${selId}" style="flex:1;" ${onchangeJs?`onchange="${onchangeJs}"`:''}>${opts}</select>${canAdd?`<button type="button" class="btn btn-ghost btn-sm" style="white-space:nowrap;" onclick="toggleQuickCategory('${selId}')">+ Categoria</button>`:''}</div>
+    <div id="${selId}-quick" style="display:none;gap:6px;margin-top:6px;"><input id="${selId}-quick-name" placeholder="Nome da nova categoria" style="flex:1;" onkeydown="if(event.key==='Enter'){event.preventDefault();saveQuickCategory('${selId}','${type}');}"><button type="button" class="btn btn-primary btn-sm" onclick="saveQuickCategory('${selId}','${type}')">Criar</button></div>`;
+}
+function toggleQuickCategory(selId){
+  const box = document.getElementById(selId+'-quick'); if(!box) return;
+  const show = box.style.display==='none';
+  box.style.display = show ? 'flex' : 'none';
+  if(show) document.getElementById(selId+'-quick-name')?.focus();
+}
+async function saveQuickCategory(selId, type){
+  if(!canWrite('financeiro')){ toast('Seu perfil não tem permissão para criar categorias', true); return; }
+  const input = document.getElementById(selId+'-quick-name');
+  const name = (input?.value||'').trim();
+  if(!name){ toast('Informe o nome da categoria', true); return; }
+  const sel = document.getElementById(selId);
+  const existing = state.financialCategories.find(c=>c.type===type && c.name.trim().toLowerCase()===name.toLowerCase());
+  let cat = existing;
+  if(!cat){
+    const { data, error } = await sb.from('financial_categories').insert({ name, type, parent_id:null, is_fixed:false }).select().single();
+    if(error){ dbErr(error, 'Erro ao criar categoria'); return; }
+    cat = { id:data.id, name:data.name, type:data.type, parentId:data.parent_id, icon:data.icon, color:data.color, status:data.status||'ativa', isFixed:data.is_fixed };
+    state.financialCategories.push(cat);
+  }
+  if(!Array.from(sel.options).some(o=>o.value===cat.id)){
+    Array.from(sel.options).filter(o=>!o.value).forEach(o=>o.remove());
+    const opt = document.createElement('option'); opt.value = cat.id; opt.textContent = categoryFullLabel(cat); sel.appendChild(opt);
+  }
+  sel.value = cat.id;
+  sel.dispatchEvent(new Event('change'));
+  input.value = ''; document.getElementById(selId+'-quick').style.display = 'none';
+  toast(existing ? 'Essa categoria já existia — selecionada' : 'Categoria criada e selecionada');
+}
+
+// ---- Conta de luz/água lançada no Financeiro alimenta a aba Custos (mesmos campos de leitura) ----
+function txCostBlockHtml(linked, t){
+  const total = linked ? linked.amountTotal : (t ? t.amount : '');
+  return `<div id="t-cost-block" style="display:none;border:1px dashed var(--border);border-radius:10px;padding:10px;margin-bottom:10px;">
+    <div style="font-weight:700;font-size:13px;margin-bottom:6px;">🧮 Custos — leitura da conta</div>
+    <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-bottom:8px;"><input type="checkbox" id="t-cost-on" ${(linked||!t)?'checked':''} style="width:auto;" onchange="document.getElementById('t-cost-fields').style.display=this.checked?'block':'none'"> Enviar esta conta também para Custos</label>
+    <div id="t-cost-fields" style="display:${(linked||!t)?'block':'none'};">
+      <div class="field-row">
+        <div class="field"><label>Leitura — início</label><input id="t-cost-start" type="date" value="${linked?linked.periodStart:''}"></div>
+        <div class="field"><label>Leitura — fim</label><input id="t-cost-end" type="date" value="${linked?linked.periodEnd:''}"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>Valor total da conta (R$)</label><input id="t-cost-total" type="number" step="0.01" value="${total}" oninput="this.dataset.touched='1'"></div>
+        <div class="field"><label>Parte fixa (R$) — iluminação pública, taxa mínima, demanda contratada…</label><input id="t-cost-fixed" type="number" step="0.01" value="${linked?linked.amountFixed:0}"></div>
+      </div>
+      <div class="field"><label>% da conta que é da produção</label><input id="t-cost-share" type="number" step="1" min="0" max="100" value="${linked?linked.productionSharePct:100}"></div>
+      <div class="hint">São as datas de consumo que aparecem na própria conta (não o vencimento). O custo do gelo passa a usar essa conta.</div>
+    </div>
+  </div>`;
+}
+function txCostKind(){
+  const sel = document.getElementById('t-cat');
+  if(!sel || !sel.value) return null;
+  const c = state.financialCategories.find(x=>x.id===sel.value);
+  const label = c ? categoryFullLabel(c) : '';
+  if(/[aá]gua/i.test(label)) return 'agua';
+  if(/energia|\bluz\b|el[eé]trica/i.test(label)) return 'energia';
+  return null;
+}
+function onTxCategoryChange(){
+  const block = document.getElementById('t-cost-block'); if(!block) return;
+  const type = document.getElementById('t-newtype')?.value;
+  const hasLinked = !!document.getElementById('t-cost-start')?.value;
+  block.style.display = (type!=='receita' && (txCostKind() || hasLinked)) ? 'block' : 'none';
+  onTxAmountInput();
+}
+function onTxAmountInput(){
+  const totalEl = document.getElementById('t-cost-total'); const amountEl = document.getElementById('t-amount');
+  if(totalEl && amountEl && !totalEl.dataset.touched) totalEl.value = amountEl.value;
+}
+// Lê o bloco "Custos" do formulário. Retorna null (nada a fazer), {error} (preenchimento inválido) ou o plano.
+function collectTxCostPlan(txId){
+  const block = document.getElementById('t-cost-block');
+  if(!block || block.style.display==='none') return null;
+  if(document.getElementById('t-parcelar')?.checked) return null; // parcelado: não gera custo automático
+  const linked = txId ? (state.monthlyCosts||[]).find(c=>c.transactionId===txId) : null;
+  if(!document.getElementById('t-cost-on').checked) return linked ? { remove:true, linkedId:linked.id } : null;
+  const kind = txCostKind() || (linked ? linked.category : null);
+  if(!kind) return null;
+  const start = document.getElementById('t-cost-start').value, end = document.getElementById('t-cost-end').value;
+  const total = parseFloat(document.getElementById('t-cost-total').value);
+  const fixed = parseFloat(document.getElementById('t-cost-fixed').value)||0;
+  const share = parseFloat(document.getElementById('t-cost-share').value);
+  if(!start || !end) return { error:'Informe a leitura (início e fim) da conta, ou desmarque "Enviar esta conta também para Custos".' };
+  if(end < start) return { error:'O fim da leitura não pode ser antes do início.' };
+  if(!(total>=0)) return { error:'Informe o valor total da conta em Custos.' };
+  if(fixed<0 || fixed>total) return { error:'A parte fixa deve estar entre 0 e o valor total da conta.' };
+  if(!(share>=0 && share<=100)) return { error:'O percentual da produção deve estar entre 0 e 100.' };
+  return { row:{ category:kind, period_start:start, period_end:end, amount_total:total, amount_fixed:fixed, production_share_pct:share }, linkedId: linked?linked.id:null };
+}
+async function applyTxCostPlan(txId, plan){
+  if(!plan || plan.error) return;
+  let err = null;
+  if(plan.remove){
+    ({ error:err } = await sb.from('monthly_costs').update({ deleted_at:new Date().toISOString() }).eq('id', plan.linkedId));
+  } else if(plan.linkedId){
+    ({ error:err } = await sb.from('monthly_costs').update(plan.row).eq('id', plan.linkedId));
+  } else {
+    let res = await sb.from('monthly_costs').insert({ ...plan.row, transaction_id: txId });
+    if(res.error && /transaction_id/i.test(res.error.message||'')){
+      res = await sb.from('monthly_costs').insert(plan.row); // migração 020 ainda não rodou: salva sem o vínculo
+      if(!res.error) toast('Custo salvo sem vínculo com o lançamento (rode a migração 020 no Supabase).', true);
+    }
+    err = res.error;
+  }
+  if(err){ dbErr(err, 'Lançamento salvo, mas houve erro ao enviar para Custos (a migração 019 foi executada?)'); return; }
+  await loadMonthlyCosts();
+}
+async function removeLinkedTxCost(txId){
+  const linked = (state.monthlyCosts||[]).filter(c=>c.transactionId===txId);
+  if(!linked.length) return;
+  await sb.from('monthly_costs').update({ deleted_at:new Date().toISOString() }).in('id', linked.map(c=>c.id));
+  await loadMonthlyCosts();
 }
 
 // ---- Sub-abas do Financeiro ----
@@ -9048,7 +9210,7 @@ function openRecurringTemplateModal(id){
     <div class="field"><label>Descrição</label><input id="rt-desc" value="${r?esc(r.description):''}" placeholder="Ex: Energia, Internet, Aluguel"></div>
     <div class="field-row">
       <div class="field"><label>Valor (R$)</label><input id="rt-amount" type="number" step="0.01" value="${r?r.amount:''}"></div>
-      <div class="field"><label>Categoria</label><select id="rt-cat">${despesaCats.map(c=>`<option value="${c.id}" ${r&&r.categoryId===c.id?'selected':''}>${esc(categoryFullLabel(c))}</option>`).join('')}</select></div>
+      <div class="field"><label>Categoria</label>${categorySelectHtml('rt-cat', despesaCats, r&&r.categoryId, 'despesa', '')}</div>
     </div>
     <div class="field-row">
       <div class="field"><label>Conta</label><select id="rt-account">${accounts.map(a=>`<option value="${a.id}" ${r&&r.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></div>
