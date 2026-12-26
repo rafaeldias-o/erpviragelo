@@ -534,6 +534,7 @@ tr:last-child td{border-bottom:none;}
           <div class="panel" id="dashVsSelf"></div>
         </div>
         <div class="panel" id="dashBreakEven"></div>
+        <div class="panel" id="dashDemand"></div>
       </section>
 
       <!-- CENTRAL DE NOTIFICAÇÕES -->
@@ -798,6 +799,7 @@ tr:last-child td{border-bottom:none;}
               <div class="section-title">📊 Resumo do mês</div>
               <div class="hint" id="pedidosResumoLabel" style="margin:2px 0 0 0;"></div>
             </div>
+            <button class="btn btn-ghost" onclick="openUnmetDemandModal()" title="Registrar um pedido que chegou mas não foi atendido (sem estoque, etc.)">📝 Pedido não atendido</button>
             <button class="btn btn-primary" id="btnNovoPedido" onclick="openOrderModal()" style="font-size:14px;padding:11px 20px;box-shadow:0 4px 14px rgba(28,127,163,.25);">➕ Novo pedido</button>
           </div>
           <div class="stat-grid" id="pedidosDashStats"></div>
@@ -3524,6 +3526,7 @@ async function loadAll(){
   }));
   await loadMonthlyCosts();
   await loadProductCostData();
+  await loadDemandData();
 }
 
 // ================= THEME =================
@@ -10454,6 +10457,8 @@ function computeSystemAlerts(){
       date: today, entityId:'armazenamento'});
   }
 
+  try{ forecastAlerts(today).forEach(a=>alerts.push(a)); }catch(e){ console.warn('forecastAlerts', e); }
+
   // Chave única por alerta (tipo + entidade) e filtro dos que foram ignorados/resolvidos
   alerts.forEach(a=> a.key = a.type + ':' + a.entityId);
   const dismissMap = {};
@@ -13283,6 +13288,325 @@ function renderBreakEven(){
   }
   box.innerHTML = `<div class="panel-head"><div class="section-title">⚖️ Ponto de equilíbrio do mês</div></div>${body}`;
 }
+// ================= Previsão de demanda, demanda não atendida e lembretes =================
+// Tudo aqui é leitura sobre pedidos/estoque já existentes + 2 tabelas novas (unmet_demand, reminders).
+// Não altera estoque, financeiro nem faturamento. Sem IA: regras e médias sobre o seu histórico.
+const UNMET_REASONS = { sem_estoque:'Sem estoque', sem_producao:'Sem produção', sem_entregador:'Sem entregador', outro:'Outro motivo' };
+async function loadDemandData(){
+  try{
+    const { data, error } = await sb.from('unmet_demand').select('*').is('deleted_at', null).order('demand_date', { ascending:false });
+    if(error){ console.warn('Demanda não atendida indisponível (a migração 025 foi executada?):', error.message); if(!state.unmetDemand) state.unmetDemand = []; }
+    else state.unmetDemand = (data||[]).map(r=>({ id:r.id, date:r.demand_date, clientId:r.client_id||null, clientName:r.client_name||'', productId:r.product_id||null, productName:r.product_name||'', qty:Number(r.qty)||0, reason:r.reason||'sem_estoque', notes:r.notes||'' }));
+  }catch(e){ console.warn('Falha ao carregar demanda não atendida:', e); if(!state.unmetDemand) state.unmetDemand = []; }
+  try{
+    const { data, error } = await sb.from('reminders').select('*').is('deleted_at', null).order('event_date', { ascending:true });
+    if(error){ console.warn('Lembretes indisponíveis (a migração 025 foi executada?):', error.message); if(!state.reminders) state.reminders = []; }
+    else state.reminders = (data||[]).map(r=>({ id:r.id, eventDate:r.event_date, title:r.title, notes:r.notes||'', leadDays:r.lead_days!=null?Number(r.lead_days):21, done:!!r.done }));
+  }catch(e){ console.warn('Falha ao carregar lembretes:', e); if(!state.reminders) state.reminders = []; }
+}
+function weekStartStr(dateStr){ const d = new Date(dateStr+'T12:00:00'); const wd = (d.getDay()+6)%7; return addDays(dateStr, -wd); }
+function demandDataStart(){
+  let m = null; state.orders.forEach(o=>{ if(o.createdAt && (!m || o.createdAt<m)) m = o.createdAt; }); return m;
+}
+// Janela "coberta" pelos dados: o histórico só começa na data do primeiro pedido (com 6 dias de tolerância para a semana de início).
+function demandCovered(fromDate){ const st = demandDataStart(); return !!st && fromDate >= addDays(st, -6); }
+// Métricas de uma janela de datas. "Demanda" = pedidos lançados + pedidos não atendidos registrados.
+function demandWindow(from, to){
+  const stockById = {}; state.stockItems.forEach(s=>stockById[s.id]=s);
+  const r = { orders:0, packs:0, kg:0, revenue:0, delivered:0, unmetN:0, unmetPacks:0, unmetKg:0, unmetValue:0 };
+  state.orders.forEach(o=>{
+    if(o.status==='cancelado') return;
+    if(o.createdAt && o.createdAt>=from && o.createdAt<=to){
+      r.orders++; r.revenue += o.total||0;
+      o.items.forEach(it=>{ r.packs += it.qty; r.kg += it.qty*((stockById[it.productId]&&stockById[it.productId].weightKg)||0); });
+    }
+    if(o.status==='entregue' && o.deliveredAt && o.deliveredAt>=from && o.deliveredAt<=to) r.delivered++;
+  });
+  (state.unmetDemand||[]).forEach(u=>{
+    if(u.date>=from && u.date<=to){
+      const p = u.productId ? stockById[u.productId] : null;
+      r.unmetN++; r.unmetPacks += u.qty; r.unmetKg += u.qty*((p&&p.weightKg)||0); r.unmetValue += u.qty*((p&&p.salePrice)||0);
+    }
+  });
+  r.demandOrders = r.orders + r.unmetN; r.demandKg = r.kg + r.unmetKg; r.demandPacks = r.packs + r.unmetPacks;
+  return r;
+}
+function finishedStockKg(){ return state.stockItems.filter(p=>p.category==='produto_acabado').reduce((s,p)=>s+(p.qty>0?p.qty:0)*(p.weightKg||0),0); }
+// Previsão para uma janela futura. Combina (a) mesmo período do ano passado × crescimento recente e (b) tendência das últimas 4 semanas.
+// A faixa vai do menor ao maior entre os dois cenários (com folga de 15% no sazonal) — quanto mais histórico, mais confiável.
+function forecastWindow(from, to){
+  const today = todayStr();
+  const days = Math.round((new Date(to+'T12:00:00')-new Date(from+'T12:00:00'))/86400000)+1;
+  const f = days/7;
+  const blocks = [0,1,2,3].map(i=>({ from:addDays(today,-7*(i+1)), to:addDays(today,-7*i-1) })).filter(b=>demandCovered(b.from)).map(b=>demandWindow(b.from,b.to));
+  const n = blocks.length;
+  const lyFrom = addDays(from,-364), lyTo = addDays(to,-364);
+  const hasLY = demandCovered(lyFrom) && lyTo < today;
+  const lyW = hasLY ? demandWindow(lyFrom, lyTo) : null;
+  let g = null;
+  const l28from = addDays(today,-28-364), l28to = addDays(today,-1-364);
+  if(demandCovered(l28from)){
+    const l28 = demandWindow(l28from, l28to), r28 = demandWindow(addDays(today,-28), addDays(today,-1));
+    if(l28.demandOrders>=5) g = Math.max(0.6, Math.min(1.8, r28.demandOrders/l28.demandOrders));
+  }
+  const avg = k => blocks.reduce((s,b)=>s+b[k],0)/n;
+  const mm = k => ({ min:Math.min(...blocks.map(b=>b[k])), max:Math.max(...blocks.map(b=>b[k])) });
+  const res = { from, to, days, g, hasLY, lyW, blocks:n, method:'sem_dados', orders:null, kg:null };
+  if(n<2 && !(hasLY && lyW.demandOrders>0)) return res;
+  const build = (k)=>{
+    const trend = n>=1 ? avg(k)*f : null;
+    if(hasLY && lyW[k]>0){
+      const s = lyW[k]*(g==null?1:g);
+      const low = trend==null ? s*0.85 : Math.min(s*0.85, trend), high = trend==null ? s*1.15 : Math.max(s*1.15, trend);
+      return { low, mid:s, high };
+    }
+    const r = mm(k);
+    return { low:r.min*f, mid:trend, high:r.max*f };
+  };
+  res.method = (hasLY && lyW.demandOrders>0) ? 'sazonal' : 'tendencia';
+  res.orders = build('demandOrders'); res.kg = build('demandKg');
+  return res;
+}
+function weekdayStrength(){
+  const today = todayStr(), names = ['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
+  if(!demandCovered(addDays(today,-56))) return null;
+  const tot = new Array(7).fill(0);
+  const w = demandWindow(addDays(today,-56), addDays(today,-1));
+  state.orders.forEach(o=>{ if(o.status!=='cancelado' && o.createdAt && o.createdAt>=addDays(today,-56) && o.createdAt<=addDays(today,-1)) tot[new Date(o.createdAt+'T12:00:00').getDay()]++; });
+  (state.unmetDemand||[]).forEach(u=>{ if(u.date>=addDays(today,-56) && u.date<=addDays(today,-1)) tot[new Date(u.date+'T12:00:00').getDay()]++; });
+  if(w.demandOrders<8) return null;
+  return tot.map((v,i)=>({d:i,v,name:names[i]})).sort((a,b)=>b.v-a.v).slice(0,2).filter(x=>x.v>0).map(x=>x.name);
+}
+function demandProductionAdvice(fc){
+  const stockKg = finishedStockKg();
+  const cap = (typeof totalMachineCapacityKgDay==='function') ? totalMachineCapacityKgDay() : 0;
+  if(!fc.kg) return null;
+  const expected = Math.max(0, fc.kg.mid - stockKg), safe = Math.max(0, fc.kg.high - stockKg);
+  return { stockKg, expected, safe, capDay:cap, daysNeeded: cap>0 ? Math.ceil(safe/cap) : null };
+}
+const fmtRange = (r, unit)=> r ? (Math.round(r.low)===Math.round(r.high) ? `${Math.round(r.low)}` : `${Math.round(r.low)}–${Math.round(r.high)}`)+(unit?' '+unit:'') : '—';
+function forecastBasisText(fc){
+  const st = demandDataStart();
+  if(fc.method==='sem_dados') return `Ainda há pouco histórico para prever (os dados começam em ${st?fmtDate(st):'—'}).`;
+  if(fc.method==='sazonal') return `Base: mesmo período do ano passado${fc.g!=null?` ajustado pelo crescimento recente (${fc.g>=1?'+':''}${((fc.g-1)*100).toFixed(0)}%)`:''}, comparado com a tendência das últimas semanas.`;
+  return `Base: tendência das últimas ${fc.blocks} semanas (sem histórico do ano passado para este período — os dados começam em ${st?fmtDate(st):'—'}).`;
+}
+function demandCompare(){
+  const today = todayStr(), y = parseInt(today.slice(0,4),10), mm = today.slice(5,7), dd = today.slice(8,10);
+  const mon = weekStartStr(today);
+  const wtd = demandWindow(mon, today);
+  const wlyFrom = addDays(mon,-364), wlyTo = addDays(today,-364);
+  const wly = demandCovered(wlyFrom) ? demandWindow(wlyFrom, wlyTo) : null;
+  const mFrom = `${y}-${mm}-01`;
+  const mtd = demandWindow(mFrom, today);
+  const lyDay = Math.min(parseInt(dd,10), new Date(y-1, parseInt(mm,10), 0).getDate());
+  const mlyFrom = `${y-1}-${mm}-01`, mlyTo = `${y-1}-${mm}-${String(lyDay).padStart(2,'0')}`;
+  const mly = demandCovered(mlyFrom) ? demandWindow(mlyFrom, mlyTo) : null;
+  return { wtd, wly, mtd, mly, mon, wlyFrom, wlyTo, mFrom, mlyFrom, mlyTo };
+}
+function renderDemandPanel(){
+  const box = document.getElementById('dashDemand');
+  if(!box) return;
+  const today = todayStr();
+  const fc = forecastWindow(addDays(today,1), addDays(today,7));
+  const adv = demandProductionAdvice(fc);
+  const C = demandCompare();
+  const pctTxt = (a,b)=> (b>0) ? `<span style="color:${a>=b?'var(--success)':'var(--danger)'};font-weight:600;">${a>=b?'+':''}${((a/b-1)*100).toFixed(0)}%</span>` : '<span style="color:var(--muted);">—</span>';
+  const cmpRow = (label, cur, ly, k, fmt)=> `<tr><td>${label}</td><td style="text-align:right;font-weight:600;">${fmt(cur[k])}</td><td style="text-align:right;">${ly?fmt(ly[k]):'<span style="color:var(--muted);">sem histórico</span>'}</td><td style="text-align:right;">${ly?pctTxt(cur[k],ly[k]):''}</td></tr>`;
+  const n0 = v=>String(Math.round(v)), kgf = v=>Math.round(v)+' kg';
+  const cmpTable = (title, cur, ly)=> `<div style="flex:1;min-width:260px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;">${title}</div>
+    <table style="font-size:12.5px;"><thead><tr><th></th><th style="text-align:right;">Agora</th><th style="text-align:right;">Ano passado</th><th style="text-align:right;">Var.</th></tr></thead><tbody>
+    ${cmpRow('Pedidos', cur, ly, 'orders', n0)}${cmpRow('Pacotes', cur, ly, 'packs', n0)}${cmpRow('Gelo (kg)', cur, ly, 'kg', kgf)}${cmpRow('Não atendidos', cur, ly, 'unmetN', n0)}
+    </tbody></table></div>`;
+  const strong = weekdayStrength();
+  const m = C.mtd;
+  box.innerHTML = `
+    <div class="panel-head" style="flex-wrap:wrap;gap:8px;">
+      <div class="section-title">🔮 Previsão de demanda</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" onclick="openUnmetDemandModal()">➕ Pedido não atendido</button>
+        <button class="btn btn-ghost btn-sm" onclick="openUnmetDemandList()">📋 Registros</button>
+        <button class="btn btn-ghost btn-sm" onclick="openRemindersModal()">🔔 Lembretes</button>
+        <button class="btn btn-ghost btn-sm" onclick="openDemandForecastModal()">📈 Próximas semanas</button>
+      </div>
+    </div>
+    <div class="section-title" style="font-size:13px;margin:4px 0 8px;">Próximos 7 dias (${fmtDate(addDays(today,1))} a ${fmtDate(addDays(today,7))})</div>
+    ${fc.method==='sem_dados' ? `<div class="hint">${forecastBasisText(fc)}</div>` : `
+    <div class="stat-grid" style="margin-bottom:8px;">
+      <div class="stat-card"><div class="stat-label">Pedidos esperados</div><div class="stat-value">${fmtRange(fc.orders)}</div><div class="stat-note">${fc.method==='sazonal'?'ano passado + tendência':'tendência recente'}</div></div>
+      <div class="stat-card"><div class="stat-label">Gelo esperado</div><div class="stat-value">${fmtRange(fc.kg,'kg')}</div><div class="stat-note">todos os produtos</div></div>
+      <div class="stat-card"><div class="stat-label">Estoque pronto</div><div class="stat-value">${Math.round(adv.stockKg)} kg</div><div class="stat-note">produtos acabados</div></div>
+      <div class="stat-card"><div class="stat-label">Produzir</div><div class="stat-value" style="color:${adv.safe>0?'var(--warn)':'var(--success)'};">${adv.safe>0?`${Math.round(adv.expected)}–${Math.round(adv.safe)} kg`:'estoque cobre'}</div><div class="stat-note">${adv.safe>0 && adv.daysNeeded!=null ? `≈ ${adv.daysNeeded} dia(s) de máquina` : 'esperado – com folga'}</div></div>
+    </div>
+    <div class="hint" style="margin-bottom:12px;">${forecastBasisText(fc)}${strong&&strong.length?` Seus dias mais fortes: <strong>${strong.join(' e ')}</strong>.`:''}</div>`}
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:12px;">
+      ${cmpTable(`Esta semana (desde ${fmtDate(C.mon)})`, C.wtd, C.wly)}
+      ${cmpTable('Este mês (até hoje)', C.mtd, C.mly)}
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;background:var(--surface-2);border-radius:10px;font-size:12.5px;">
+      <span>📝 <strong>Demanda não atendida neste mês:</strong> ${m.unmetN} pedido(s) · ${Math.round(m.unmetPacks)} pacote(s)${m.unmetValue>0?` · ≈ ${fmtMoney(m.unmetValue)}`:''}</span>
+      <a href="#" onclick="event.preventDefault(); openUnmetDemandList()">ver registros</a>
+    </div>`;
+}
+function openDemandForecastModal(){
+  const today = todayStr();
+  const mon = weekStartStr(today);
+  const weeks = [];
+  // semana atual (resto dela) + 5 seguintes
+  weeks.push({ from:addDays(today,1), to:addDays(mon,6), label:`Resto desta semana` });
+  for(let i=1;i<=5;i++) weeks.push({ from:addDays(mon,7*i), to:addDays(mon,7*i+6), label:`${fmtDate(addDays(mon,7*i))} a ${fmtDate(addDays(mon,7*i+6))}` });
+  const rows = weeks.filter(w=>w.from<=w.to).map(w=>{
+    const fc = forecastWindow(w.from, w.to);
+    const ly = fc.lyW;
+    return { w, fc, html: `<tr>
+      <td>${w.label}</td>
+      <td style="text-align:right;font-weight:600;">${fc.method==='sem_dados'?'—':fmtRange(fc.orders)}</td>
+      <td style="text-align:right;font-weight:600;">${fc.method==='sem_dados'?'—':fmtRange(fc.kg,'kg')}</td>
+      <td style="text-align:right;">${ly?`${ly.demandOrders} ped · ${Math.round(ly.demandKg)} kg`:'<span style="color:var(--muted);">sem histórico</span>'}</td></tr>` };
+  });
+  const horizon = forecastWindow(addDays(today,1), addDays(today,21));
+  const adv = demandProductionAdvice(horizon);
+  openModal(`
+    <div class="modal-head"><h3>📈 Previsão das próximas semanas</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="hint" style="margin-bottom:10px;">${forecastBasisText(horizon)} A previsão considera os pedidos lançados <strong>mais</strong> a demanda não atendida registrada. Não é garantia: é uma faixa para planejar estoque e produção.</div>
+    ${horizon.method!=='sem_dados' ? `<div class="stat-row-list" style="margin-bottom:12px;">
+      <div class="stat-row"><span class="stat-row-label">Próximos 21 dias — pedidos esperados</span><span class="stat-row-value">${fmtRange(horizon.orders)}</span></div>
+      <div class="stat-row"><span class="stat-row-label">Gelo esperado</span><span class="stat-row-value">${fmtRange(horizon.kg,'kg')}</span></div>
+      <div class="stat-row"><span class="stat-row-label">Estoque pronto hoje</span><span class="stat-row-value">${Math.round(adv.stockKg)} kg</span></div>
+      <div class="stat-row"><span class="stat-row-label"><strong>Produzir até lá</strong></span><span class="stat-row-value" style="font-weight:700;">${adv.safe>0?`${Math.round(adv.expected)}–${Math.round(adv.safe)} kg`:'o estoque cobre'}</span></div>
+      ${adv.safe>0 && adv.daysNeeded!=null ? `<div class="stat-row"><span class="stat-row-label">Tempo de máquina (${Math.round(adv.capDay)} kg/dia)</span><span class="stat-row-value">≈ ${adv.daysNeeded} dia(s) de produção</span></div>`:''}
+    </div>` : ''}
+    <div class="table-scroll"><table><thead><tr><th>Período</th><th style="text-align:right;">Pedidos</th><th style="text-align:right;">Gelo</th><th style="text-align:right;">Mesmo período ano passado</th></tr></thead><tbody>${rows.map(r=>r.html).join('')}</tbody></table></div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Fechar</button></div>`, 'wide');
+}
+// ---- Demanda não atendida ----
+function openUnmetDemandModal(id){
+  if(!canWrite('pedidos')){ toast('Seu perfil não tem permissão para registrar pedidos', true); return; }
+  const u = id ? (state.unmetDemand||[]).find(x=>x.id===id) : null;
+  const finished = state.stockItems.filter(p=>p.category==='produto_acabado');
+  const clients = state.clients.slice().sort((a,b)=>a.name.localeCompare(b.name));
+  openModal(`
+    <div class="modal-head"><h3>📝 ${u?'Editar':'Registrar'} pedido não atendido</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="hint" style="margin-bottom:12px;">Para lembrar da demanda que chegou e você não conseguiu atender. Não mexe em estoque, financeiro nem faturamento — só alimenta a previsão do próximo ano.</div>
+    <div class="field-row">
+      <div class="field"><label>Data</label><input id="ud-date" type="date" value="${u?u.date:todayStr()}"></div>
+      <div class="field"><label>Quantidade (pacotes)</label><input id="ud-qty" type="number" min="1" step="1" value="${u?u.qty:''}" placeholder="ex.: 40"></div>
+    </div>
+    <div class="field"><label>Cliente</label><select id="ud-client"><option value="">— não cadastrado / nome livre —</option>${clients.map(c=>`<option value="${c.id}" ${u&&u.clientId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="field"><input id="ud-client-name" placeholder="Nome livre (se não estiver na lista)" value="${u&&!u.clientId?esc(u.clientName):''}"></div>
+    <div class="field"><label>Produto</label><select id="ud-product"><option value="">— outro / não listado —</option>${finished.map(p=>`<option value="${p.id}" ${u&&u.productId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>
+    <div class="field"><input id="ud-product-name" placeholder="Descrição do produto (se não estiver na lista)" value="${u&&!u.productId?esc(u.productName):''}"></div>
+    <div class="field"><label>Motivo</label><select id="ud-reason">${Object.entries(UNMET_REASONS).map(([k,v])=>`<option value="${k}" ${(u?u.reason:'sem_estoque')===k?'selected':''}>${v}</option>`).join('')}</select></div>
+    <div class="field"><label>Observação</label><input id="ud-notes" value="${u?esc(u.notes):''}" placeholder="ex.: queria 40 pacotes para festa de sábado"></div>
+    <div class="modal-foot">
+      ${u?`<button class="btn btn-danger-ghost" onclick="deleteUnmetDemand('${u.id}')">Excluir</button>`:''}
+      <button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-primary" onclick="saveUnmetDemand('${u?u.id:''}')">Salvar</button>
+    </div>`);
+}
+async function saveUnmetDemand(id){
+  const date = document.getElementById('ud-date').value;
+  const qty = parseFloat(document.getElementById('ud-qty').value);
+  if(!date){ toast('Informe a data', true); return; }
+  if(!(qty>0)){ toast('Informe a quantidade', true); return; }
+  const clientId = document.getElementById('ud-client').value || null;
+  const productId = document.getElementById('ud-product').value || null;
+  const c = clientId ? state.clients.find(x=>x.id===clientId) : null;
+  const p = productId ? state.stockItems.find(x=>x.id===productId) : null;
+  const row = { demand_date:date, qty, client_id:clientId, client_name: c ? c.name : (document.getElementById('ud-client-name').value.trim()||null),
+    product_id:productId, product_name: p ? p.name : (document.getElementById('ud-product-name').value.trim()||null),
+    reason: document.getElementById('ud-reason').value, notes: document.getElementById('ud-notes').value.trim()||null };
+  const q = id ? sb.from('unmet_demand').update(row).eq('id', id) : sb.from('unmet_demand').insert(row);
+  const { error } = await q;
+  if(error){ dbErr(error, 'Erro ao salvar (a migração 025 foi executada no Supabase?)'); return; }
+  closeModal(); toast('Pedido não atendido registrado'); await loadDemandData(); renderAll();
+}
+async function deleteUnmetDemand(id){
+  if(!confirm('Excluir este registro?')) return;
+  const { error } = await sb.from('unmet_demand').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+  if(error){ dbErr(error, 'Erro ao excluir'); return; }
+  closeModal(); toast('Registro excluído'); await loadDemandData(); renderAll();
+}
+function openUnmetDemandList(){
+  const list = (state.unmetDemand||[]).slice().sort((a,b)=>b.date.localeCompare(a.date));
+  const stockById = {}; state.stockItems.forEach(s=>stockById[s.id]=s);
+  const tot = list.reduce((s,u)=>s+u.qty,0);
+  openModal(`
+    <div class="modal-head"><h3>📋 Demanda não atendida</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div style="margin-bottom:10px;"><button class="btn btn-primary btn-sm" onclick="openUnmetDemandModal()">➕ Registrar</button> <span class="hint" style="margin-left:8px;">${list.length} registro(s) · ${Math.round(tot)} pacote(s) no total</span></div>
+    ${list.length ? `<div class="table-scroll modal-inner-scroll"><table><thead><tr><th>Data</th><th>Cliente</th><th>Produto</th><th style="text-align:right;">Qtd.</th><th>Motivo</th><th></th></tr></thead><tbody>
+      ${list.map(u=>`<tr><td>${fmtDate(u.date)}</td><td>${esc(u.clientName||'—')}</td><td>${esc(u.productName||'—')}${u.notes?`<div style="color:var(--muted);font-size:11px;">${esc(u.notes)}</div>`:''}</td><td style="text-align:right;">${Math.round(u.qty)}</td><td>${UNMET_REASONS[u.reason]||''}</td><td><button class="btn btn-ghost btn-sm" onclick="openUnmetDemandModal('${u.id}')">Editar</button></td></tr>`).join('')}
+    </tbody></table></div>` : emptyState('Nenhum registro ainda. Quando chegar um pedido que você não conseguir atender, registre aqui.')}
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Fechar</button></div>`, 'wide');
+}
+// ---- Lembretes livres (ex.: "dez/2027: ter 3.000 kg de estoque até dia 15") ----
+function reminderDaysLeft(r){ return Math.round((new Date(r.eventDate+'T12:00:00')-new Date(todayStr()+'T12:00:00'))/86400000); }
+function openRemindersModal(){
+  const list = (state.reminders||[]).slice().sort((a,b)=>a.eventDate.localeCompare(b.eventDate));
+  const open = list.filter(r=>!r.done), done = list.filter(r=>r.done);
+  const row = r=>{ const d = reminderDaysLeft(r); return `<tr><td style="white-space:nowrap;">${fmtDate(r.eventDate)}<div style="color:var(--muted);font-size:11px;">${d>0?`em ${d} dia(s)`:d===0?'hoje':`há ${-d} dia(s)`} · avisa ${r.leadDays} dia(s) antes</div></td><td><strong>${esc(r.title)}</strong>${r.notes?`<div style="color:var(--muted);font-size:12px;">${esc(r.notes)}</div>`:''}</td><td style="white-space:nowrap;">${r.done?'':`<button class="btn btn-ghost btn-sm" onclick="setReminderDone('${r.id}', true)">✓ Concluir</button> `}<button class="btn btn-danger-ghost btn-sm" onclick="deleteReminder('${r.id}')">Excluir</button></td></tr>`; };
+  openModal(`
+    <div class="modal-head"><h3>🔔 Lembretes</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="hint" style="margin-bottom:10px;">Anote hoje o que precisa lembrar no futuro (ex.: "dezembro 2027: ter 3.000 kg de estoque até dia 15"). O aviso aparece em Notificações com a antecedência escolhida.</div>
+    <div class="field-row">
+      <div class="field"><label>Data do evento</label><input id="rm-date" type="date"></div>
+      <div class="field"><label>Avisar com antecedência de</label><select id="rm-lead"><option value="7">1 semana</option><option value="14">2 semanas</option><option value="21" selected>3 semanas</option><option value="30">30 dias</option><option value="60">60 dias</option><option value="90">90 dias</option></select></div>
+    </div>
+    <div class="field"><input id="rm-title" placeholder="O que precisa lembrar? ex.: Preparar estoque para a semana do réveillon"></div>
+    <div class="field"><input id="rm-notes" placeholder="Detalhes (opcional) — quantidades, clientes, o que aconteceu este ano…"></div>
+    <div style="margin-bottom:14px;"><button class="btn btn-primary btn-sm" onclick="saveReminder()">➕ Adicionar lembrete</button></div>
+    ${open.length ? `<div class="table-scroll modal-inner-scroll"><table><thead><tr><th>Data</th><th>Lembrete</th><th></th></tr></thead><tbody>${open.map(row).join('')}</tbody></table></div>` : '<div class="hint">Nenhum lembrete ativo.</div>'}
+    ${done.length ? `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:12.5px;color:var(--muted);">${done.length} concluído(s)</summary><div class="table-scroll"><table><tbody>${done.map(row).join('')}</tbody></table></div></details>` : ''}
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Fechar</button></div>`, 'wide');
+}
+async function saveReminder(){
+  if(!canWrite('pedidos')){ toast('Seu perfil não tem permissão para criar lembretes', true); return; }
+  const date = document.getElementById('rm-date').value, title = document.getElementById('rm-title').value.trim();
+  if(!date || !title){ toast('Informe a data e o que precisa lembrar', true); return; }
+  const { error } = await sb.from('reminders').insert({ event_date:date, title, notes:document.getElementById('rm-notes').value.trim()||null, lead_days:parseInt(document.getElementById('rm-lead').value,10)||21 });
+  if(error){ dbErr(error, 'Erro ao salvar o lembrete (a migração 025 foi executada?)'); return; }
+  toast('Lembrete salvo'); await loadDemandData(); openRemindersModal(); renderNotifications && renderNotifications();
+}
+async function setReminderDone(id, done){
+  const { error } = await sb.from('reminders').update({ done }).eq('id', id);
+  if(error){ dbErr(error, 'Erro ao atualizar lembrete'); return; }
+  await loadDemandData(); openRemindersModal(); renderNotifications && renderNotifications();
+}
+async function deleteReminder(id){
+  if(!confirm('Excluir este lembrete?')) return;
+  const { error } = await sb.from('reminders').update({ deleted_at:new Date().toISOString() }).eq('id', id);
+  if(error){ dbErr(error, 'Erro ao excluir lembrete'); return; }
+  await loadDemandData(); openRemindersModal(); renderNotifications && renderNotifications();
+}
+// Alertas de previsão: a chave muda a cada 3 dias (curto) e a cada 21 dias (longo) — se você dispensar, o próximo volta no ciclo seguinte.
+function forecastAlerts(today){
+  const out = [];
+  const dayNum = Math.floor(new Date(today+'T00:00:00Z').getTime()/86400000);
+  const short = forecastWindow(addDays(today,1), addDays(today,7));
+  if(short.method!=='sem_dados'){
+    const adv = demandProductionAdvice(short);
+    out.push({ type:'previsao_curta', icon:'🔮', color:'var(--accent-2)', priority: adv.safe>0?'média':'baixa',
+      text:`Próximos 7 dias: esperar ${fmtRange(short.orders)} pedidos (${fmtRange(short.kg,'kg')}). ${adv.safe>0?`Estoque ${Math.round(adv.stockKg)} kg — produza ${Math.round(adv.expected)}–${Math.round(adv.safe)} kg.`:`Estoque de ${Math.round(adv.stockKg)} kg cobre.`}`,
+      date: today, entityId:'curta-'+Math.floor(dayNum/3) });
+  }
+  const long = forecastWindow(addDays(today,1), addDays(today,21));
+  if(long.method!=='sem_dados'){
+    const adv = demandProductionAdvice(long);
+    const mon = weekStartStr(today); let peak = null;
+    for(let i=0;i<4;i++){ const f = forecastWindow(addDays(mon,7*(i+1)), addDays(mon,7*(i+1)+6)); if(f.method!=='sem_dados' && (!peak || f.orders.mid>peak.f.orders.mid)) peak = { f, from:addDays(mon,7*(i+1)) }; }
+    out.push({ type:'previsao_longa', icon:'🗓️', color:'var(--accent)', priority: adv.safe>0?'média':'baixa',
+      text:`Panorama das próximas 3 semanas: esperar ${fmtRange(long.orders)} pedidos (${fmtRange(long.kg,'kg')}).${peak?` Semana mais forte: a partir de ${fmtDate(peak.from)} (~${Math.round(peak.f.orders.mid)} pedidos).`:''} ${adv.safe>0?`Produza ${Math.round(adv.expected)}–${Math.round(adv.safe)} kg até lá.`:'O estoque atual cobre.'}`,
+      date: today, entityId:'longa-'+Math.floor(dayNum/21) });
+  }
+  (state.reminders||[]).filter(r=>!r.done).forEach(r=>{
+    const d = reminderDaysLeft(r);
+    if(d<=r.leadDays && d>=-7){
+      out.push({ type:'lembrete_usuario', icon:'🔔', color: d<=7?'var(--danger)':'var(--warn)', priority: d<=7?'alta':'média',
+        text:`Lembrete (${d>0?`em ${d} dia(s)`:d===0?'hoje':`venceu há ${-d} dia(s)`}): ${r.title}${r.notes?` — ${r.notes}`:''}`, date: r.eventDate, entityId:r.id });
+    }
+  });
+  return out;
+}
 function renderDashboard(){
   renderCoberturaEstoque();
   const now = new Date();
@@ -13392,6 +13716,7 @@ function renderDashboard(){
   try{ renderMonthRace(); }catch(e){ console.warn('monthRace', e); }
   try{ renderVsSelf(); }catch(e){ console.warn('vsSelf', e); }
   try{ renderBreakEven(); }catch(e){ console.warn('breakEven', e); }
+  try{ renderDemandPanel(); }catch(e){ console.warn('demandPanel', e); }
   renderDashTasks();
 }
 // Versão compacta do painel de Tarefas (mesma lógica/ações da Central de Notificações), pro usuário não
@@ -16185,6 +16510,7 @@ const ALERT_CATEGORIES = [
   { key:'manutencao', label:'🔧 Manutenção', types:['manutencao_vencida','manutencao_proxima','garantia_proxima','garantia_expirada'] },
   { key:'leads', label:'🎯 Leads parados', types:['lead_parado'] },
   { key:'financeiro', label:'💰 Financeiro', types:['conta_vencida','conta_hoje','conta_em_breve','pagamento_entregador_pendente','pagamento_pedido_pendente'] },
+  { key:'previsao', label:'🔮 Previsão e lembretes', types:['previsao_curta','previsao_longa','lembrete_usuario'] },
   { key:'outros', label:'📋 Outros', types:['estoque_baixo','cliente_inativo','compromisso_atrasado','entrega_atrasada','tarefa_atrasada','armazenamento_cheio','alerta_personalizado'] },
 ];
 function renderNotifAlerts(){
@@ -16267,6 +16593,12 @@ function alertActionsHtml(alert){
     btns.push(btn('Abrir entrega', `closeModal(); openDeliveryEditModal('${alert.entityId}')`, true));
   } else if(alert.type==='compromisso_atrasado'){
     btns.push(btn('Abrir compromisso', `closeModal(); openCommitmentModal('${alert.entityId}')`, true));
+  } else if(alert.type==='previsao_curta' || alert.type==='previsao_longa'){
+    btns.push(btn('📈 Ver previsão completa', `closeModal(); openDemandForecastModal()`, true));
+    btns.push(btn('📝 Registrar pedido não atendido', `closeModal(); openUnmetDemandModal()`));
+  } else if(alert.type==='lembrete_usuario'){
+    btns.push(btn('✓ Concluído', `closeModal(); setReminderDone('${alert.entityId}', true)`, true));
+    btns.push(btn('🔔 Ver lembretes', `closeModal(); openRemindersModal()`));
   } else if(alert.type==='pagamento_pedido_pendente'){
     btns.push(btn('✓ Recebido', `markOrderReceived('${alert.entityId}')`, true));
     { const _tx = state.transactions.find(t=>t.id===alert.entityId); const _o = _tx ? state.orders.find(o=>o.id===_tx.orderId) : null;
