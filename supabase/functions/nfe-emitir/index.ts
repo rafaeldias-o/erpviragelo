@@ -158,14 +158,14 @@ Deno.serve(async (req) => {
       return {
         codigo: p.code || String(pid).slice(0, 8), descricao: p.name || "Gelo", ncm: digits(p.fiscal_ncm || co.fiscal_default_ncm || "22019000"),
         cfop: digits(p.fiscal_cfop || co.fiscal_default_cfop || "5102"), unidade: "UN", quantidade: b.qty,
-        valorUnitario: round2(total / b.qty), valorTotal: total, origem: 0, csosn: digits(p.fiscal_csosn || co.fiscal_default_csosn || "102"),
+        valorUnitario: Math.round((total / b.qty) * 1e10) / 1e10, valorTotal: total, origem: 0, csosn: digits(p.fiscal_csosn || co.fiscal_default_csosn || "102"),
       };
     });
     const freight = round2(orders.reduce((s: number, o: any) => s + Number(o.freight_amount || 0), 0));
     // Ajuste de centavos: garante soma dos itens = (itens - desconto).
     const target = round2(gross - orderDiscountTotal);
     const sumItems = round2(items.reduce((s, i) => s + i.valorTotal, 0));
-    if (items.length && sumItems !== target) { const d = round2(target - sumItems); items[0].valorTotal = round2(items[0].valorTotal + d); items[0].valorUnitario = round2(items[0].valorTotal / items[0].quantidade); }
+    if (items.length && sumItems !== target) { const d = round2(target - sumItems); items[0].valorTotal = round2(items[0].valorTotal + d); items[0].valorUnitario = Math.round((items[0].valorTotal / items[0].quantidade) * 1e10) / 1e10; }
     const totalNota = round2(target + freight);
 
     const sameUF = String(client.state).toUpperCase() === String(co.fiscal_uf || "SC").toUpperCase();
