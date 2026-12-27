@@ -1320,6 +1320,7 @@ tr:last-child td{border-bottom:none;}
               <div class="section-title" id="clientesTabTitle">Clientes Recorrentes</div>
               <div class="hint" id="clientesTabHint" style="margin:2px 0 0 0;">Clientes que recebem gelo com regularidade — abastecimento contínuo.</div>
             </div>
+            <button class="btn btn-ghost btn-sm" onclick="openIbgeBackfillModal()" title="Preenche o código IBGE (exigido na nota fiscal) a partir da cidade já cadastrada — com prévia antes de salvar">🏙️ Preencher código IBGE</button>
           </div>
           <div class="tabs">
             <div class="tab active" data-clienttab="recorrente" onclick="setClientTypeTab('recorrente')">🔁 Recorrentes</div>
@@ -13837,6 +13838,50 @@ async function lookupCnpj(p){
     if(sit && sit!=='ATIVA') toast(`⚠️ Situação do CNPJ na Receita: ${j.descricao_situacao_cadastral}`, true);
     else toast('Dados da empresa preenchidos pelo CNPJ — confira e informe a Inscrição Estadual');
   }catch(e){ console.warn('Consulta de CNPJ falhou:', e); docEl.style.borderColor = ''; _cnpjLookupDone[p] = null; }
+}
+// ================= Preencher código IBGE dos clientes já cadastrados (com prévia; só preenche o que está vazio) =================
+let _ibgePlan = [];
+async function openIbgeBackfillModal(){
+  if(!canWrite('crm')){ toast('Seu perfil não tem permissão para editar clientes', true); return; }
+  openModal(`<div class="modal-head"><h3>🏙️ Código IBGE dos clientes</h3></div><div id="ibge-body">⏳ Conferindo as cidades cadastradas…</div>`, 'lg');
+  const todo = state.clients.filter(c=>!onlyDigits(c.cityIbge) && String(c.city||'').trim());
+  const plan = [];
+  for(const c of todo){
+    const uf = String(c.state||'').trim().toUpperCase();
+    const assumed = !UF_LIST.includes(uf);
+    const useUf = assumed ? String(state.company.fiscal?.uf || 'SC').toUpperCase() : uf;
+    let city = String(c.city).trim().replace(/\s*[-\/]\s*[A-Za-z]{2}$/, '');
+    const code = await fetchIbgeCode(city, useUf);
+    plan.push({ id:c.id, name:c.name, city:c.city, uf:useUf, assumedUf:assumed, code });
+  }
+  _ibgePlan = plan;
+  const ok = plan.filter(p=>p.code), bad = plan.filter(p=>!p.code);
+  const semCidade = state.clients.filter(c=>!onlyDigits(c.cityIbge) && !String(c.city||'').trim()).length;
+  const already = state.clients.filter(c=>onlyDigits(c.cityIbge)).length;
+  document.getElementById('ibge-body').innerHTML = `
+    <div class="hint" style="margin-bottom:10px;">Prévia — <strong>nada foi alterado ainda</strong>. Só o campo "código IBGE" (hoje vazio) será preenchido; nenhum outro dado do cliente muda.</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:13px;">
+      <span class="badge badge-success">✅ ${ok.length} cidade(s) reconhecida(s)</span>
+      <span class="badge badge-warn">⚠️ ${bad.length} não reconhecida(s)</span>
+      <span class="badge badge-muted">${semCidade} sem cidade cadastrada</span>
+      <span class="badge badge-muted">${already} já tinham o código</span>
+    </div>
+    ${plan.length?`<div style="max-height:320px;overflow:auto;"><table><thead><tr><th>Cliente</th><th>Cidade cadastrada</th><th>Código IBGE</th></tr></thead><tbody>
+      ${plan.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.city)}${p.assumedUf?` <span style="font-size:11px;color:var(--warn);">(sem UF — considerei ${esc(p.uf)})</span>`:''}</td>
+        <td>${p.code?esc(p.code):'<span style="color:var(--danger);">não encontrado — corrigir manualmente</span>'}</td></tr>`).join('')}</tbody></table></div>`:'<div class="hint">Nada a fazer: todos os clientes com cidade já têm o código.</div>'}
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+      ${ok.length?`<button class="btn btn-primary" onclick="applyIbgeBackfill()">Aplicar em ${ok.length} cliente(s)</button>`:''}</div>`;
+}
+async function applyIbgeBackfill(){
+  const ok = _ibgePlan.filter(p=>p.code);
+  if(!ok.length) return;
+  let done = 0, failed = 0;
+  for(const p of ok){
+    const { error } = await sb.from('clients').update({ city_ibge: p.code }).eq('id', p.id).is('city_ibge', null);
+    if(error){ failed++; console.warn('IBGE', p.name, error.message); } else done++;
+  }
+  closeModal(); toast(failed ? `Código IBGE salvo em ${done}; ${failed} falharam (a migração 026 foi executada?)` : `Código IBGE preenchido em ${done} cliente(s)`, !!failed);
+  await loadAll(); renderAll();
 }
 async function loadDemandData(){
   try{
