@@ -799,6 +799,8 @@ tr:last-child td{border-bottom:none;}
               <div class="section-title">📊 Resumo do mês</div>
               <div class="hint" id="pedidosResumoLabel" style="margin:2px 0 0 0;"></div>
             </div>
+            <button class="btn btn-ghost" onclick="openNfeListModal()" title="Notas fiscais emitidas">🧾 Notas emitidas</button>
+            <button class="btn btn-ghost" onclick="openNfeEmitModal()" title="Gerar NF-e de um ou mais pedidos entregues">🧾 Gerar nota fiscal</button>
             <button class="btn btn-ghost" onclick="openUnmetDemandModal()" title="Registrar um pedido que chegou mas não foi atendido (sem estoque, etc.)">📝 Pedido não atendido</button>
             <button class="btn btn-primary" id="btnNovoPedido" onclick="openOrderModal()" style="font-size:14px;padding:11px 20px;box-shadow:0 4px 14px rgba(28,127,163,.25);">➕ Novo pedido</button>
           </div>
@@ -1690,6 +1692,8 @@ tr:last-child td{border-bottom:none;}
             <div class="field-row3"><div class="field"><label>NCM padrão</label><input id="cfg-f-ncm" maxlength="8"></div><div class="field"><label>CFOP padrão</label><input id="cfg-f-cfop" maxlength="4"></div><div class="field"><label>CSOSN padrão</label><input id="cfg-f-csosn" maxlength="3"></div></div>
             <div class="field-row"><div class="field"><label>Emissor</label><select id="cfg-f-provider"><option value="">— Selecione —</option><option value="notaas">Notaas</option><option value="focusnfe">Focus NFe</option></select></div>
               <div class="field"><label>Ambiente</label><select id="cfg-f-env"><option value="homologacao">Homologação (testes, sem valor fiscal)</option><option value="producao">Produção (notas valendo)</option></select></div></div>
+            <div class="field-row"><div class="field"><label>Avisar "pendente de nota" para entregas a partir de</label><input id="cfg-f-start" type="date"></div>
+              <div class="field"><label>Emitir nota automaticamente ao marcar entregue (só clientes PJ)</label><select id="cfg-f-auto"><option value="false">Não — emito manualmente</option><option value="true">Sim</option></select></div></div>
             <div class="hint" style="margin-bottom:12px;">A chave da API do emissor NÃO é guardada aqui — ela fica só no servidor.</div>
             <div class="field" style="max-width:280px;"><label>Alertar cliente recorrente sem pedido há quantos dias?</label><input id="cfg-cliente-inativo-dias" type="number" min="1" step="1"></div>
             <button class="btn btn-primary" onclick="saveCompany()">Salvar</button>
@@ -3439,7 +3443,7 @@ async function loadAll(){
   state.orders = (ordRes.data||[]).map(o => ({
     id: o.id, orderNumber: o.order_number, clientId: o.client_id, items: itemsByOrder[o.id] || [],
     discount: Number(o.discount), paymentMethod: o.payment_method, status: o.status, total: Number(o.total),
-    freightAmount: Number(o.freight_amount||0),
+    freightAmount: Number(o.freight_amount||0), nfeInvoiceId: o.nfe_invoice_id||null, nfeDispensed: !!o.nfe_dispensed,
     stockApplied: o.stock_applied, deliveredAt: o.delivered_at ? o.delivered_at.slice(0,10) : null,
     createdAt: (o.created_at||'').slice(0,10)
   }));
@@ -3515,6 +3519,7 @@ async function loadAll(){
   state.company = co ? { name:co.name, cnpj:co.cnpj, phone:co.phone, email:co.email, address:co.address, lat:co.lat, lng:co.lng, geocodedAddress:co.geocoded_address,
     fuelPricePerLiter: co.fuel_price_per_liter!=null ? Number(co.fuel_price_per_liter) : 6.20,
     fuelEfficiencyKmL: co.fuel_efficiency_km_l!=null ? Number(co.fuel_efficiency_km_l) : 10,
+    fiscalStartDate: co.fiscal_start_date||null, fiscalAutoEmitPJ: !!co.fiscal_auto_emit_pj,
     fiscal: { legalName: co.fiscal_legal_name||'', tradeName: co.fiscal_trade_name||'', ie: co.fiscal_ie||'', crt: co.fiscal_crt||'', cnae: co.fiscal_cnae||'',
       cep: co.fiscal_cep||'', street: co.fiscal_street||'', number: co.fiscal_number||'', complement: co.fiscal_complement||'', neighborhood: co.fiscal_neighborhood||'',
       city: co.fiscal_city||'', uf: co.fiscal_uf||'', cityIbge: co.fiscal_city_ibge||'', ncm: co.fiscal_default_ncm||'', cfop: co.fiscal_default_cfop||'',
@@ -3545,6 +3550,7 @@ async function loadAll(){
   await loadMonthlyCosts();
   await loadProductCostData();
   await loadDemandData();
+  await loadNfeData();
 }
 
 // ================= THEME =================
@@ -5772,6 +5778,7 @@ async function finalizeOrderDelivery(orderId, driver, distanceKm, accountId, hom
       await sb.from('transactions').update(patch).eq('id', revenueTx.id);
     }
   }
+  if(state.company.fiscalAutoEmitPJ) setTimeout(()=>maybeAutoEmitNfe(orderId), 2500);
 }
 async function saveOrder(id){
   const existing = id ? state.orders.find(o=>o.id===id) : null;
@@ -6149,7 +6156,7 @@ function renderPedidos(){
       <td>${o.status==='entregue'
         ? `<select disabled title="Pedido entregue fica travado — use 'Estornar' na tela do pedido (abra pelo ícone ao lado) pra corrigir com segurança, devolvendo estoque e cancelando a receita direito" style="border:1px solid var(--border);border-left:4px solid ${STATUS_COLORS.entregue};border-radius:7px;padding:4px 6px;font-size:12px;font-family:inherit;font-weight:600;opacity:0.7;cursor:not-allowed;"><option selected>🔒 Entregue</option></select>`
         : `<select style="border:1px solid var(--border);border-left:4px solid ${STATUS_COLORS[o.status]||'var(--border)'};border-radius:7px;padding:4px 6px;font-size:12px;font-family:inherit;font-weight:600;" onchange="updateOrderStatus('${o.id}', this.value)">${ORDER_STATUSES.map(s=>`<option value="${s.v}" ${s.v===o.status?'selected':''}>${s.label}</option>`).join('')}</select>`
-      }</td>
+      }${nfeBadge(o)}</td>
       <td style="color:var(--muted);font-size:12px">📅 ${fmtDate(o.createdAt)}</td>
       <td class="row-actions">${(o.status!=='entregue' && o.status!=='cancelado' && o.status!=='orcamento' && !state.deliveries.some(d=>d.orderId===o.id)) ? `<button class="icon-btn" title="Agendar entrega desse pedido" onclick="promptScheduleDeliveryAfterOrder('${o.id}', '${o.clientId}')">📅</button>` : ''}<button class="icon-btn" onclick="openOrderModal('${o.id}')">${iconEdit}</button></td>
     </tr>`;
@@ -10492,6 +10499,7 @@ function computeSystemAlerts(){
   }
 
   try{ forecastAlerts(today).forEach(a=>alerts.push(a)); }catch(e){ console.warn('forecastAlerts', e); }
+  try{ nfeAlerts(today).forEach(a=>alerts.push(a)); }catch(e){ console.warn('nfeAlerts', e); }
 
   // Chave única por alerta (tipo + entidade) e filtro dos que foram ignorados/resolvidos
   alerts.forEach(a=> a.key = a.type + ':' + a.entityId);
@@ -13465,6 +13473,180 @@ function renderBreakEven(){
 // Tudo aqui é leitura sobre pedidos/estoque já existentes + 2 tabelas novas (unmet_demand, reminders).
 // Não altera estoque, financeiro nem faturamento. Sem IA: regras e médias sobre o seu histórico.
 const UNMET_REASONS = { sem_estoque:'Sem estoque', sem_producao:'Sem produção', sem_entregador:'Sem entregador', outro:'Outro motivo' };
+// ================= NF-e (Notaas) — telas e chamadas à função do servidor =================
+const NFE_STATUS = {
+  queued:{ label:'Na fila', color:'#9CA3AF' }, processing:{ label:'Processando', color:'#F0B429' }, issued:{ label:'Emitida', color:'#1D9E75' },
+  error:{ label:'Erro', color:'#D4537E' }, cancelled:{ label:'Cancelada', color:'#6B7280' },
+};
+async function loadNfeData(){
+  try{
+    const { data, error } = await sb.from('nfe_invoices').select('*').order('created_at', { ascending:false }).limit(500);
+    if(error){ console.warn('Notas fiscais indisponíveis (a migração 028 foi executada?):', error.message); if(!state.nfeInvoices) state.nfeInvoices = []; return; }
+    state.nfeInvoices = (data||[]).map(r=>({ id:r.id, providerId:r.provider_invoice_id, clientId:r.client_id, orderIds:r.order_ids||[], status:r.status, environment:r.environment,
+      number:r.number, series:r.series, accessKey:r.access_key, total:Number(r.total||0), pdfUrl:r.pdf_url, xmlUrl:r.xml_url, error:r.error_message,
+      cancelReason:r.cancel_reason, createdAt:r.created_at, issuedAt:r.issued_at }));
+  }catch(e){ console.warn('Falha ao carregar notas fiscais:', e); if(!state.nfeInvoices) state.nfeInvoices = []; }
+}
+async function callNfe(body){
+  const { data: sessionData } = await sb.auth.getSession();
+  const jwt = sessionData?.session?.access_token;
+  if(!jwt) return { ok:false, data:{ error:'Sessão expirada — atualize a página e tente de novo.' } };
+  try{
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/nfe-emitir`, { method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${jwt}` }, body: JSON.stringify(body) });
+    const data = await res.json().catch(()=>({}));
+    return { ok: res.ok && !data.error, data };
+  }catch(e){ return { ok:false, data:{ error:'Não consegui falar com o servidor de notas (sem internet?).' } }; }
+}
+function fiscalStartDate(){ return state.company.fiscalStartDate || '2027-01-01'; }
+function orderInvoice(o){ return o.nfeInvoiceId ? (state.nfeInvoices||[]).find(i=>i.id===o.nfeInvoiceId) : null; }
+function nfeBadge(o){
+  if(o.status!=='entregue') return '';
+  const inv = orderInvoice(o);
+  if(inv){ const st = NFE_STATUS[inv.status] || NFE_STATUS.queued; return `<div style="margin-top:4px;"><span class="badge" style="background:${st.color}22;color:${st.color};font-size:10px;cursor:pointer;" onclick="openNfeListModal()" title="Nota fiscal ${esc(inv.number||'')}">🧾 ${st.label}${inv.number?' nº '+esc(inv.number):''}</span></div>`; }
+  if(o.nfeDispensed) return `<div style="margin-top:4px;"><span class="badge badge-muted" style="font-size:10px;">🧾 sem nota</span></div>`;
+  if(o.deliveredAt && o.deliveredAt >= fiscalStartDate()) return `<div style="margin-top:4px;"><span class="badge badge-warn" style="font-size:10px;cursor:pointer;" onclick="openNfeEmitModal('${o.clientId}','${o.id}')">🧾 pendente de nota</span></div>`;
+  return '';
+}
+// Pedidos entregues que ainda podem receber nota (sem nota, não dispensados).
+function nfeEligibleOrders(clientId){
+  return state.orders.filter(o=>o.status==='entregue' && !o.nfeInvoiceId && !o.nfeDispensed && (!clientId || o.clientId===clientId));
+}
+function nfePendingOrders(){ // pendentes "de verdade": entregues a partir da data de início, de cliente PJ
+  const start = fiscalStartDate();
+  return nfeEligibleOrders().filter(o=>o.deliveredAt && o.deliveredAt>=start && clientIsPJ(state.clients.find(c=>c.id===o.clientId)));
+}
+function clientIsPJ(c){ return !!c && (c.personType==='pj' || (!c.personType && !!onlyDigits(c.cnpj))); }
+function openNfeEmitModal(preClientId, preOrderId){
+  if(!canWrite('financeiro')){ toast('Seu perfil não tem permissão para emitir nota fiscal', true); return; }
+  const clientsWith = [...new Set(nfeEligibleOrders().map(o=>o.clientId))].map(id=>state.clients.find(c=>c.id===id)).filter(Boolean).sort((a,b)=>a.name.localeCompare(b.name));
+  const env = state.company.fiscal?.environment || 'homologacao';
+  openModal(`
+    <div class="modal-head"><h3>🧾 Gerar nota fiscal (NF-e)</h3></div>
+    <div class="hint" style="margin-bottom:10px;background:${env==='producao'?'#FEE2E2':'#FEF3C7'};padding:8px 12px;border-radius:10px;">
+      Ambiente: <strong>${env==='producao'?'PRODUÇÃO — a nota tem valor fiscal':'HOMOLOGAÇÃO — apenas teste, sem valor fiscal'}</strong></div>
+    <div class="field"><label>Cliente</label><select id="nfe-client" onchange="renderNfeOrderChecklist()">
+      <option value="">— Selecione —</option>${clientsWith.map(c=>`<option value="${c.id}" ${c.id===preClientId?'selected':''}>${esc(c.name)}${clientIsPJ(c)?' (PJ)':' (PF)'}</option>`).join('')}</select></div>
+    <div id="nfe-orders"></div>
+    <div class="hint" style="margin-top:8px;">A nota deve ser emitida na data da entrega. Juntar pedidos de dias diferentes numa só nota é decisão fiscal sua — confirme com a SEFAZ-SC ou um contador.</div>
+    <div id="nfe-result" style="margin-top:10px;font-size:13px;"></div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+      <button class="btn btn-ghost" onclick="submitNfe(true)" title="Monta e valida a nota no emissor sem emitir de verdade">🧪 Simular</button>
+      <button class="btn btn-primary" onclick="submitNfe(false)">🧾 Emitir NF-e</button>
+    </div>`, 'lg');
+  window._nfePreOrder = preOrderId || null;
+  renderNfeOrderChecklist();
+}
+function renderNfeOrderChecklist(){
+  const cid = document.getElementById('nfe-client').value, wrap = document.getElementById('nfe-orders'); if(!wrap) return;
+  if(!cid){ wrap.innerHTML = '<div class="hint">Escolha o cliente para ver os pedidos entregues sem nota.</div>'; return; }
+  const c = state.clients.find(x=>x.id===cid), issues = clientFiscalIssues(c);
+  const list = nfeEligibleOrders(cid).sort((a,b)=>(a.deliveredAt||'').localeCompare(b.deliveredAt||''));
+  wrap.innerHTML = `${issues.length?`<div style="background:#FEE2E2;color:#991B1B;border-radius:10px;padding:8px 12px;margin-bottom:8px;font-size:13px;">⚠️ Faltam dados fiscais deste cliente: ${esc(issues.join('; '))}. <a href="#" onclick="closeModal();openClientDetailModal('${cid}');return false;">Completar cadastro</a></div>`:''}
+    <table><thead><tr><th></th><th>Pedido</th><th>Entrega</th><th>Itens</th><th>Total</th><th></th></tr></thead><tbody>
+    ${list.map(o=>`<tr><td><input type="checkbox" class="nfe-ck" value="${o.id}" ${(window._nfePreOrder? o.id===window._nfePreOrder : false)?'checked':''} onchange="updateNfeTotal()"></td>
+      <td>#${esc(o.orderNumber||'—')}</td><td>${fmtDate(o.deliveredAt)}</td><td style="font-size:12px;color:var(--muted)">${o.items.map(i=>`${i.qty}× ${esc(i.name)}`).join(', ')}</td>
+      <td>${fmtMoney(o.total)}</td><td><button class="icon-btn" title="Este pedido não precisa de nota" onclick="nfeDispenseOrder('${o.id}')">🚫</button></td></tr>`).join('')}</tbody></table>
+    <div id="nfe-total" style="margin-top:8px;font-weight:700;"></div>`;
+  updateNfeTotal();
+}
+function updateNfeTotal(){
+  const ids = [...document.querySelectorAll('.nfe-ck:checked')].map(e=>e.value);
+  const sum = state.orders.filter(o=>ids.includes(o.id)).reduce((s,o)=>s+o.total,0);
+  const el = document.getElementById('nfe-total'); if(el) el.textContent = ids.length ? `${ids.length} pedido(s) selecionado(s) — total da nota: ${fmtMoney(sum)}` : 'Marque os pedidos que entram nesta nota.';
+}
+async function nfeDispenseOrder(orderId){
+  if(!confirm('Marcar este pedido como "não precisa de nota fiscal"? Ele deixa de aparecer como pendente.')) return;
+  const { error } = await sb.from('orders').update({ nfe_dispensed:true }).eq('id', orderId);
+  if(error){ dbErr(error, 'Erro ao marcar pedido (a migração 028 foi executada?)'); return; }
+  await loadAll(); renderAll(); openNfeEmitModal(document.getElementById('nfe-client')?.value||null);
+}
+async function submitNfe(dryRun){
+  const ids = [...document.querySelectorAll('.nfe-ck:checked')].map(e=>e.value);
+  const out = document.getElementById('nfe-result');
+  if(!ids.length){ toast('Marque ao menos um pedido', true); return; }
+  const c = state.clients.find(x=>x.id===document.getElementById('nfe-client').value);
+  const issues = c ? clientFiscalIssues(c) : ['cliente'];
+  if(issues.length){ toast('Complete os dados fiscais do cliente antes de emitir', true); return; }
+  if(!dryRun && !confirm(`Emitir NF-e de ${fmtMoney(state.orders.filter(o=>ids.includes(o.id)).reduce((s,o)=>s+o.total,0))} para ${c.name}?`)) return;
+  out.innerHTML = '⏳ Enviando…';
+  const { ok, data } = await callNfe({ action:'emitir', orderIds: ids, dryRun });
+  if(dryRun){
+    out.innerHTML = `<div style="background:${data.ok?'#DCFCE7':'#FEE2E2'};padding:8px 12px;border-radius:10px;"><strong>${data.ok?'✅ O emissor aceitou a simulação.':'❌ O emissor recusou:'}</strong>
+      <pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0;max-height:180px;overflow:auto;">${esc(JSON.stringify(data.response ?? data.error ?? data, null, 1))}</pre></div>`;
+    return;
+  }
+  if(!ok){ out.innerHTML = `<div style="background:#FEE2E2;color:#991B1B;padding:8px 12px;border-radius:10px;">❌ ${esc(data.error||'Não foi possível emitir.')}</div>`; return; }
+  toast('Nota enviada para emissão — acompanhando o status…');
+  await loadAll(); await loadNfeData(); renderAll();
+  closeModal(); nfePollStatus(data.invoice.id, 0); openNfeListModal();
+}
+async function nfePollStatus(invoiceId, n){
+  const { ok, data } = await callNfe({ action:'status', invoiceId });
+  if(ok && data.invoice){
+    const st = data.invoice.status;
+    if(st==='issued'){ toast(`✅ NF-e emitida (nº ${data.invoice.number||'—'})`); await loadAll(); await loadNfeData(); renderAll(); if(document.getElementById('nfe-list')) openNfeListModal(); return; }
+    if(st==='error'){ toast('❌ A nota foi recusada — veja o motivo em Notas emitidas', true); await loadAll(); await loadNfeData(); renderAll(); if(document.getElementById('nfe-list')) openNfeListModal(); return; }
+  }
+  if(n<12) setTimeout(()=>nfePollStatus(invoiceId, n+1), 5000);
+}
+function openNfeListModal(){
+  const list = state.nfeInvoices || [];
+  openModal(`
+    <div class="modal-head"><h3>🧾 Notas fiscais emitidas</h3></div>
+    <div id="nfe-list">${list.length ? `<table><thead><tr><th>Data</th><th>Cliente</th><th>Nº</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody>
+      ${list.map(i=>{ const st = NFE_STATUS[i.status]||NFE_STATUS.queued; return `<tr>
+        <td style="font-size:12px;">${fmtDate((i.createdAt||'').slice(0,10))}${i.environment==='homologacao'?'<div style="font-size:10px;color:var(--muted);">teste</div>':''}</td>
+        <td>${esc(clientNameOf(i.clientId))}<div style="font-size:11px;color:var(--muted);">${i.orderIds.length} pedido(s)</div></td>
+        <td>${esc(i.number||'—')}</td><td>${fmtMoney(i.total)}</td>
+        <td><span class="badge" style="background:${st.color}22;color:${st.color};">${st.label}</span>${i.error?`<div style="font-size:11px;color:#991B1B;max-width:260px;">${esc(i.error)}</div>`:''}</td>
+        <td class="row-actions" style="white-space:nowrap;">
+          ${i.pdfUrl?`<a class="btn btn-ghost btn-sm" href="${esc(i.pdfUrl)}" target="_blank" rel="noopener">PDF</a>`:''}
+          ${i.xmlUrl?`<a class="btn btn-ghost btn-sm" href="${esc(i.xmlUrl)}" target="_blank" rel="noopener">XML</a>`:''}
+          ${(i.status==='queued'||i.status==='processing')?`<button class="btn btn-ghost btn-sm" onclick="nfeRefreshOne('${i.id}')">🔄</button>`:''}
+          ${i.status==='issued'?`<button class="btn btn-ghost btn-sm" onclick="nfeCancelPrompt('${i.id}')">Cancelar</button>`:''}
+        </td></tr>`; }).join('')}</tbody></table>` : emptyState('Nenhuma nota emitida ainda.', 'Gerar nota fiscal', 'closeModal();openNfeEmitModal()')}</div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Fechar</button><button class="btn btn-primary" onclick="closeModal();openNfeEmitModal()">🧾 Gerar nota fiscal</button></div>`, 'lg');
+}
+async function nfeRefreshOne(id){
+  const { ok, data } = await callNfe({ action:'status', invoiceId:id });
+  if(!ok){ toast(data.error||'Não consegui atualizar', true); return; }
+  await loadAll(); await loadNfeData(); renderAll(); openNfeListModal();
+}
+function nfeCancelPrompt(id){
+  const motivo = prompt('Motivo do cancelamento (15 a 255 caracteres). O cancelamento só é aceito dentro do prazo da SEFAZ:');
+  if(motivo===null) return;
+  if(motivo.trim().length<15){ toast('O motivo precisa ter pelo menos 15 caracteres', true); return; }
+  callNfe({ action:'cancelar', invoiceId:id, motivo:motivo.trim() }).then(async ({ok,data})=>{
+    if(!ok){ toast(data.error||'Não foi possível cancelar', true); return; }
+    toast(data.message||'Cancelamento enviado'); nfePollStatus(id, 6); await loadNfeData(); openNfeListModal();
+  });
+}
+// Emissão automática ao marcar como entregue — só se ligada em Configurações e só para cliente PJ com cadastro completo.
+async function maybeAutoEmitNfe(orderId){
+  try{
+    if(!state.company.fiscalAutoEmitPJ || !canWrite('financeiro')) return;
+    const o = state.orders.find(x=>x.id===orderId); if(!o) return;
+    const c = state.clients.find(x=>x.id===o.clientId);
+    if(!clientIsPJ(c) || clientFiscalIssues(c).length) return;
+    const { ok, data } = await callNfe({ action:'emitir', orderIds:[orderId] });
+    if(!ok){ toast(`Nota automática não emitida: ${data.error||'erro'} — emita manualmente em Pedidos → Gerar nota fiscal`, true); return; }
+    toast('Nota fiscal enviada para emissão automática'); await loadAll(); await loadNfeData(); renderAll(); nfePollStatus(data.invoice.id, 0);
+  }catch(e){ console.warn('auto NF-e', e); }
+}
+function nfeAlerts(today){
+  const out = [];
+  const pend = nfePendingOrders();
+  if(pend.length){
+    const total = pend.reduce((s,o)=>s+o.total,0);
+    out.push({ type:'nfe_pendente', icon:'🧾', color:'var(--warn)', priority: pend.length>=5?'alta':'média',
+      text:`${pend.length} pedido(s) entregue(s) para empresa (PJ) ainda sem nota fiscal — ${fmtMoney(total)}. Emita a NF-e (a nota vai junto da entrega).`, date: today,
+      entityId:'nfe-'+Math.floor(Date.now()/86400000/2) });
+  }
+  const bad = (state.nfeInvoices||[]).filter(i=>i.status==='error' && (Date.now()-new Date(i.createdAt).getTime())<7*86400000 && i.environment!=='homologacao');
+  if(bad.length) out.push({ type:'nfe_pendente', icon:'⚠️', color:'var(--danger)', priority:'alta', text:`${bad.length} nota(s) fiscal(is) recusada(s) pelo emissor — veja o motivo e emita de novo.`, date: today, entityId:'nfe-erro-'+bad[0].id });
+  return out;
+}
 async function loadDemandData(){
   try{
     const { data, error } = await sb.from('unmet_demand').select('*').is('deleted_at', null).order('demand_date', { ascending:false });
@@ -16002,7 +16184,7 @@ function renderConfig(){
     set('cfg-f-legal',f.legalName); set('cfg-f-trade',f.tradeName); set('cfg-f-ie',f.ie); set('cfg-f-crt',f.crt); set('cfg-f-cnae',f.cnae);
     set('cfg-f-cep',f.cep); set('cfg-f-street',f.street); set('cfg-f-number',f.number); set('cfg-f-neigh',f.neighborhood); set('cfg-f-city',f.city);
     set('cfg-f-uf',f.uf); set('cfg-f-compl',f.complement); set('cfg-f-ibge',f.cityIbge); set('cfg-f-series',f.series); set('cfg-f-ncm',f.ncm);
-    set('cfg-f-cfop',f.cfop); set('cfg-f-csosn',f.csosn); set('cfg-f-provider',f.provider); set('cfg-f-env',f.environment||'homologacao'); }
+    set('cfg-f-cfop',f.cfop); set('cfg-f-csosn',f.csosn); set('cfg-f-start', state.company.fiscalStartDate||'2027-01-01'); set('cfg-f-auto', state.company.fiscalAutoEmitPJ?'true':'false'); set('cfg-f-provider',f.provider); set('cfg-f-env',f.environment||'homologacao'); }
   renderNotificationSettingsUI();
   renderFreightTiers();
 }
@@ -16237,7 +16419,8 @@ async function saveCompany(){
       fiscal_cnae:onlyDigits(g('cfg-f-cnae'))||null, fiscal_cep:onlyDigits(g('cfg-f-cep'))||null, fiscal_street:g('cfg-f-street')||null, fiscal_number:g('cfg-f-number')||null,
       fiscal_complement:g('cfg-f-compl')||null, fiscal_neighborhood:g('cfg-f-neigh')||null, fiscal_city:g('cfg-f-city')||null, fiscal_uf:g('cfg-f-uf').toUpperCase()||null,
       fiscal_city_ibge:onlyDigits(g('cfg-f-ibge'))||null, fiscal_default_ncm:onlyDigits(g('cfg-f-ncm'))||null, fiscal_default_cfop:onlyDigits(g('cfg-f-cfop'))||null,
-      fiscal_default_csosn:onlyDigits(g('cfg-f-csosn'))||null, fiscal_nfe_series:g('cfg-f-series')||null, fiscal_provider:g('cfg-f-provider')||null, fiscal_environment:g('cfg-f-env')||null };
+      fiscal_default_csosn:onlyDigits(g('cfg-f-csosn'))||null, fiscal_nfe_series:g('cfg-f-series')||null, fiscal_provider:g('cfg-f-provider')||null, fiscal_environment:g('cfg-f-env')||null,
+      fiscal_start_date:g('cfg-f-start')||null, fiscal_auto_emit_pj: g('cfg-f-auto')==='true' };
     const bad = [];
     if(data.cnpj && !validCNPJ(data.cnpj)) bad.push('CNPJ da empresa inválido');
     if(fx.fiscal_cep && fx.fiscal_cep.length!==8) bad.push('CEP com 8 dígitos');
@@ -16714,7 +16897,7 @@ const ALERT_CATEGORIES = [
   { key:'visitas', label:'📍 Visitas', types:['contato_recorrente_pendente'] },
   { key:'manutencao', label:'🔧 Manutenção', types:['manutencao_vencida','manutencao_proxima','garantia_proxima','garantia_expirada'] },
   { key:'leads', label:'🎯 Leads parados', types:['lead_parado'] },
-  { key:'financeiro', label:'💰 Financeiro', types:['conta_vencida','conta_hoje','conta_em_breve','pagamento_entregador_pendente','pagamento_pedido_pendente'] },
+  { key:'financeiro', label:'💰 Financeiro', types:['conta_vencida','conta_hoje','conta_em_breve','pagamento_entregador_pendente','pagamento_pedido_pendente','nfe_pendente'] },
   { key:'previsao', label:'🔮 Previsão e lembretes', types:['previsao_curta','previsao_longa','lembrete_usuario'] },
   { key:'outros', label:'📋 Outros', types:['estoque_baixo','cliente_inativo','compromisso_atrasado','entrega_atrasada','tarefa_atrasada','armazenamento_cheio','alerta_personalizado'] },
 ];
@@ -16801,6 +16984,9 @@ function alertActionsHtml(alert){
   } else if(alert.type==='previsao_curta' || alert.type==='previsao_longa'){
     btns.push(btn('📈 Ver previsão completa', `closeModal(); openDemandForecastModal()`, true));
     btns.push(btn('📝 Registrar pedido não atendido', `closeModal(); openUnmetDemandModal()`));
+  } else if(alert.type==='nfe_pendente'){
+    btns.push(btn('🧾 Gerar nota fiscal', `closeModal(); openNfeEmitModal()`, true));
+    btns.push(btn('Ver notas emitidas', `closeModal(); openNfeListModal()`));
   } else if(alert.type==='lembrete_usuario'){
     btns.push(btn('✓ Concluído', `closeModal(); setReminderDone('${alert.entityId}', true)`, true));
     btns.push(btn('🔔 Ver lembretes', `closeModal(); openRemindersModal()`));
