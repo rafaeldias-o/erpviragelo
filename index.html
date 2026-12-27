@@ -12080,6 +12080,7 @@ function openClientDetailModal(id){
     <div class="modal-foot">
       ${c?`<button class="btn btn-danger-ghost" onclick="deleteClient('${c.id}')">Excluir</button>`:''}
       <button class="btn btn-ghost" onclick="${closeAction}">Cancelar</button>
+      <button class="btn btn-ghost" onclick="saveClientWithoutFiscal(${c?`'${c.id}'`:'null'})" title="Salva o cliente mesmo faltando dados fiscais (a nota só poderá ser emitida depois de completar)">Salvar sem dados fiscais</button>
       <button class="btn btn-primary" onclick="saveClientDetail(${c?`'${c.id}'`:'null'})">Salvar</button>
     </div>
 
@@ -12525,7 +12526,11 @@ async function recalculateAllClientFreights(){
   return withDistance.length;
 }
 
-async function saveClientDetail(id){
+function saveClientWithoutFiscal(id){
+  if(!confirm('Tem certeza que quer salvar sem completar os dados fiscais?\n\nSem eles NÃO será possível emitir nota fiscal para este cliente até você completar o cadastro.')) return;
+  saveClientDetail(id, true);
+}
+async function saveClientDetail(id, skipFiscal){
   const name = document.getElementById('c-name').value.trim();
   if(!name){ toast('Informe o nome do cliente', true); return; }
   // ---- Dados fiscais (NF-e): obrigatórios — se faltar algo, não salva e lista o que falta ----
@@ -12546,8 +12551,8 @@ async function saveClientDetail(id){
     number: document.getElementById('c-number').value, neighborhood: document.getElementById('c-neighborhood').value,
     city: document.getElementById('c-city').value, state: document.getElementById('c-state').value, cityIbge: fiscal.city_ibge,
   });
-  showClientFiscalErrors(fiscalIssues);
-  if(fiscalIssues.length){ toast('Cadastro não salvo — faltam dados obrigatórios para a nota fiscal', true); return; }
+  showClientFiscalErrors(skipFiscal ? [] : fiscalIssues);
+  if(fiscalIssues.length && !skipFiscal){ toast('Cadastro não salvo — faltam dados obrigatórios para a nota fiscal', true); return; }
   const data = {
     ...fiscal,
     name, company: document.getElementById('c-company').value.trim(),
@@ -13783,7 +13788,15 @@ function openLeadFiscalGate(row, issues, onConfirm){
       <div class="field"><label>Bairro</label><input id="g-neighborhood" value="${esc(row.neighborhood||'')}"></div>
       <div class="field"><label>Código IBGE do município <span style="font-weight:400;color:var(--muted);">(automático)</span></label><input id="g-cityibge" value="${esc(row.city_ibge||'')}" maxlength="7" inputmode="numeric"></div>
     </div>
-    <div class="modal-foot"><button class="btn btn-ghost" onclick="cancelLeadFiscalGate()">Cancelar (não fechar agora)</button><button class="btn btn-primary" onclick="confirmLeadFiscalGate('${esc(row.name||'').replace(/'/g,"\\'")}')">Salvar e fechar cliente</button></div>`);
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="cancelLeadFiscalGate()">Cancelar (não fechar agora)</button><button class="btn btn-ghost" onclick="skipLeadFiscalGate()" title="Fecha o cliente agora e completa os dados fiscais depois">Seguir sem cadastrar</button><button class="btn btn-primary" onclick="confirmLeadFiscalGate('${esc(row.name||'').replace(/'/g,"\\'")}')">Salvar e fechar cliente</button></div>`);
+}
+async function skipLeadFiscalGate(){
+  if(!confirm('Tem certeza que quer seguir sem cadastrar os dados fiscais?\n\nO lead vira cliente agora, mas NÃO será possível emitir nota fiscal para ele até completar o cadastro (aba Clientes).')) return;
+  const g = id => (document.getElementById('g-'+id)?.value || '').trim();
+  const raw = { ...readFiscalFields('g'), cep:g('cep'), city:g('city'), state:g('state').toUpperCase(), address:g('address'), number:g('number'), neighborhood:g('neighborhood') };
+  const patch = {}; Object.entries(raw).forEach(([k,v])=>{ if(v) patch[k] = v; }); // só o que foi preenchido — não apaga dados do lead
+  const cb = _leadGateCb; _leadGateCb = null;
+  if(cb) await cb(patch);
 }
 function cancelLeadFiscalGate(){ _leadGateCb = null; closeModal(); renderAll(); }
 async function confirmLeadFiscalGate(leadName){
