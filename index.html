@@ -12030,7 +12030,7 @@ function openClientDetailModal(id){
         <option value="pf" ${pt==='pf'?'selected':''}>Pessoa física (CPF)</option>
         <option value="pj" ${pt==='pj'?'selected':''}>Pessoa jurídica (CNPJ)</option>
       </select></div>
-      <div class="field"><label id="c-doc-label">${pt==='pj'?'CNPJ *':pt==='pf'?'CPF *':'CPF / CNPJ *'}</label><input id="c-doc" value="${c?esc(formatDoc(pt==='pj'?c.cnpj:c.cpf, pt)):''}" inputmode="numeric" placeholder="Somente números ou com pontuação"></div>
+      <div class="field"><label id="c-doc-label">${pt==='pj'?'CNPJ *':pt==='pf'?'CPF *':'CPF / CNPJ *'}</label><input id="c-doc" oninput="lookupCnpj('c')" value="${c?esc(formatDoc(pt==='pj'?c.cnpj:c.cpf, pt)):''}" inputmode="numeric" placeholder="Somente números ou com pontuação"></div>
     </div>
     <div class="field" id="c-legalwrap" style="display:${pt==='pj'?'block':'none'};"><label>Razão social *</label><input id="c-legalname" value="${c?esc(c.legalName||''):''}" placeholder="Nome empresarial, como no CNPJ"></div>
     <div class="field-row" id="c-iewrap" style="display:${pt==='pj'?'flex':'none'};">
@@ -13724,7 +13724,7 @@ function fiscalFieldsHtml(p, v){
         <option value="" ${!pt?'selected':''}>— Selecione —</option>
         <option value="pf" ${pt==='pf'?'selected':''}>Pessoa física (CPF)</option>
         <option value="pj" ${pt==='pj'?'selected':''}>Pessoa jurídica (CNPJ)</option></select></div>
-      <div class="field"><label id="${p}-doc-label">${pt==='pj'?'CNPJ':pt==='pf'?'CPF':'CPF / CNPJ'}</label><input id="${p}-doc" value="${esc(formatDoc(doc||'', pt))}" inputmode="numeric" placeholder="Somente números ou com pontuação"></div>
+      <div class="field"><label id="${p}-doc-label">${pt==='pj'?'CNPJ':pt==='pf'?'CPF':'CPF / CNPJ'}</label><input id="${p}-doc" value="${esc(formatDoc(doc||'', pt))}" oninput="lookupCnpj('${p}')" inputmode="numeric" placeholder="Somente números ou com pontuação"></div>
     </div>
     <div class="field" id="${p}-legalwrap" style="display:${pt==='pj'?'block':'none'};"><label>Razão social</label><input id="${p}-legalname" value="${esc(v.legalName||'')}" placeholder="Nome empresarial, como no CNPJ"></div>
     <div class="field-row" id="${p}-iewrap" style="display:${pt==='pj'?'flex':'none'};">
@@ -13809,6 +13809,34 @@ async function applyLeadFiscalToClient(leadId){
   const { error } = await sb.from('clients').update(patch).eq('id', cl.id);
   if(error){ console.warn('Não consegui copiar dados fiscais do lead para o cliente:', error.message); return; }
   await loadAll();
+}
+// Busca automática pelo CNPJ (BrasilAPI — dados públicos da Receita). Preenche só campos VAZIOS; a Inscrição Estadual não existe nessa base.
+const _cnpjLookupDone = {};
+async function lookupCnpj(p){
+  const docEl = document.getElementById(p+'-doc'); if(!docEl) return;
+  const d = onlyDigits(docEl.value);
+  if(d.length!==14){ return; }
+  if(!validCNPJ(d)){ toast('CNPJ inválido — confira os dígitos', true); return; }
+  if(_cnpjLookupDone[p]===d) return; _cnpjLookupDone[p] = d;
+  const ptEl = document.getElementById(p+'-persontype');
+  if(ptEl && ptEl.value!=='pj'){ ptEl.value = 'pj'; onPersonTypeChange(p); }
+  docEl.style.borderColor = 'var(--accent-2)';
+  try{
+    const res = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${d}`);
+    if(!res.ok){ docEl.style.borderColor = 'var(--danger)'; toast(res.status===404 ? 'CNPJ não encontrado na Receita — confira os números' : 'Não consegui consultar o CNPJ agora — preencha manualmente ou tente de novo', true); _cnpjLookupDone[p] = null; return; }
+    const j = await res.json();
+    const fill = (id, v) => { const el = document.getElementById(`${p}-${id}`); if(el && v && !String(el.value||'').trim()) el.value = String(v).trim(); };
+    fill('legalname', j.razao_social);
+    fill('company', j.nome_fantasia || j.razao_social);
+    fill('cep', onlyDigits(j.cep)); fill('address', [j.descricao_tipo_de_logradouro, j.logradouro].filter(Boolean).join(' '));
+    fill('number', j.numero); fill('complement', j.complemento); fill('neighborhood', j.bairro); fill('city', j.municipio); fill('state', j.uf);
+    fill('cityibge', j.codigo_municipio_ibge); fill('email', (j.email||'').toLowerCase());
+    fill('phone', onlyDigits(j.ddd_telefone_1));
+    docEl.style.borderColor = 'var(--success)';
+    const sit = String(j.descricao_situacao_cadastral||'').toUpperCase();
+    if(sit && sit!=='ATIVA') toast(`⚠️ Situação do CNPJ na Receita: ${j.descricao_situacao_cadastral}`, true);
+    else toast('Dados da empresa preenchidos pelo CNPJ — confira e informe a Inscrição Estadual');
+  }catch(e){ console.warn('Consulta de CNPJ falhou:', e); docEl.style.borderColor = ''; _cnpjLookupDone[p] = null; }
 }
 async function loadDemandData(){
   try{
