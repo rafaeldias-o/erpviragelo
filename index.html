@@ -1679,6 +1679,18 @@ tr:last-child td{border-bottom:none;}
             </div>
             <div class="field"><label>E-mail</label><input id="cfg-email"></div>
             <div class="field"><label>Endereço</label><input id="cfg-address"></div>
+            <div class="subhead">🧾 Dados fiscais (emissão de NF-e)</div>
+            <div class="field-row"><div class="field"><label>Razão social</label><input id="cfg-f-legal"></div><div class="field"><label>Nome fantasia</label><input id="cfg-f-trade"></div></div>
+            <div class="field-row3"><div class="field"><label>Inscrição Estadual</label><input id="cfg-f-ie"></div>
+              <div class="field"><label>Regime (CRT)</label><select id="cfg-f-crt"><option value="">— Selecione —</option><option value="4">4 — MEI</option><option value="1">1 — Simples Nacional</option><option value="3">3 — Regime normal</option></select></div>
+              <div class="field"><label>CNAE principal</label><input id="cfg-f-cnae"></div></div>
+            <div class="field-row3"><div class="field"><label>CEP</label><input id="cfg-f-cep" oninput="lookupFiscalCompanyCep()"></div><div class="field"><label>Rua</label><input id="cfg-f-street"></div><div class="field"><label>Número</label><input id="cfg-f-number"></div></div>
+            <div class="field-row3"><div class="field"><label>Bairro</label><input id="cfg-f-neigh"></div><div class="field"><label>Cidade</label><input id="cfg-f-city"></div><div class="field"><label>UF</label><input id="cfg-f-uf" maxlength="2"></div></div>
+            <div class="field-row3"><div class="field"><label>Complemento</label><input id="cfg-f-compl"></div><div class="field"><label>Código IBGE da cidade</label><input id="cfg-f-ibge" maxlength="7"></div><div class="field"><label>Série da NF-e</label><input id="cfg-f-series" placeholder="1"></div></div>
+            <div class="field-row3"><div class="field"><label>NCM padrão</label><input id="cfg-f-ncm" maxlength="8"></div><div class="field"><label>CFOP padrão</label><input id="cfg-f-cfop" maxlength="4"></div><div class="field"><label>CSOSN padrão</label><input id="cfg-f-csosn" maxlength="3"></div></div>
+            <div class="field-row"><div class="field"><label>Emissor</label><select id="cfg-f-provider"><option value="">— Selecione —</option><option value="notaas">Notaas</option><option value="focusnfe">Focus NFe</option></select></div>
+              <div class="field"><label>Ambiente</label><select id="cfg-f-env"><option value="homologacao">Homologação (testes, sem valor fiscal)</option><option value="producao">Produção (notas valendo)</option></select></div></div>
+            <div class="hint" style="margin-bottom:12px;">A chave da API do emissor NÃO é guardada aqui — ela fica só no servidor.</div>
             <div class="field" style="max-width:280px;"><label>Alertar cliente recorrente sem pedido há quantos dias?</label><input id="cfg-cliente-inativo-dias" type="number" min="1" step="1"></div>
             <button class="btn btn-primary" onclick="saveCompany()">Salvar</button>
           </div>
@@ -3396,6 +3408,7 @@ async function loadAll(){
     salePrice: s.sale_price!=null ? Number(s.sale_price) : 0, supplierId: s.supplier_id,
     weightKg: s.weight_kg!=null ? Number(s.weight_kg) : null,
     origin: s.origin || 'fabricado',
+    fiscalNcm: s.fiscal_ncm || '', fiscalCfop: s.fiscal_cfop || '', fiscalCsosn: s.fiscal_csosn || '',
     active: s.active !== false, categoryLabel: s.category_label || null, imageUrl: s.image_url || null,
     lastIn: null, lastOut: null, createdAt: (s.created_at||'').slice(0,10)
   }));
@@ -3502,6 +3515,10 @@ async function loadAll(){
   state.company = co ? { name:co.name, cnpj:co.cnpj, phone:co.phone, email:co.email, address:co.address, lat:co.lat, lng:co.lng, geocodedAddress:co.geocoded_address,
     fuelPricePerLiter: co.fuel_price_per_liter!=null ? Number(co.fuel_price_per_liter) : 6.20,
     fuelEfficiencyKmL: co.fuel_efficiency_km_l!=null ? Number(co.fuel_efficiency_km_l) : 10,
+    fiscal: { legalName: co.fiscal_legal_name||'', tradeName: co.fiscal_trade_name||'', ie: co.fiscal_ie||'', crt: co.fiscal_crt||'', cnae: co.fiscal_cnae||'',
+      cep: co.fiscal_cep||'', street: co.fiscal_street||'', number: co.fiscal_number||'', complement: co.fiscal_complement||'', neighborhood: co.fiscal_neighborhood||'',
+      city: co.fiscal_city||'', uf: co.fiscal_uf||'', cityIbge: co.fiscal_city_ibge||'', ncm: co.fiscal_default_ncm||'', cfop: co.fiscal_default_cfop||'',
+      csosn: co.fiscal_default_csosn||'', series: co.fiscal_nfe_series||'', provider: co.fiscal_provider||'', environment: co.fiscal_environment||'' },
     freezerMetaPacotesMes: co.freezer_meta_pacotes_mes!=null ? Number(co.freezer_meta_pacotes_mes) : 20,
     revenueGoalMonthly: co.revenue_goal_monthly!=null ? Number(co.revenue_goal_monthly) : 50000,
     revenueGoalQuarterly: co.revenue_goal_quarterly!=null ? Number(co.revenue_goal_quarterly) : null,
@@ -3926,6 +3943,13 @@ function openStockModal(category, id){
       <div class="field"><label>Peso por unidade (kg)</label><input id="s-weightkg" type="number" step="0.01" value="${it&&it.weightKg!=null?it.weightKg:''}" placeholder="Ex: 3"></div>
     </div>
     <div class="hint" style="margin-top:-8px;margin-bottom:8px;">Usado no gráfico Produção × Vendas da Produção, pra converter unidades vendidas em kg.</div>
+    <div class="subhead">Dados fiscais (nota fiscal) — opcional</div>
+    <div class="field-row3">
+      <div class="field"><label>NCM</label><input id="s-ncm" value="${it?esc(it.fiscalNcm||''):''}" maxlength="10" placeholder="Padrão: ${esc(state.company.fiscal?.ncm||'22019000')}"></div>
+      <div class="field"><label>CFOP</label><input id="s-cfop" value="${it?esc(it.fiscalCfop||''):''}" maxlength="4" placeholder="Padrão: ${esc(state.company.fiscal?.cfop||'5102')}"></div>
+      <div class="field"><label>CSOSN</label><input id="s-csosn" value="${it?esc(it.fiscalCsosn||''):''}" maxlength="3" placeholder="Padrão: ${esc(state.company.fiscal?.csosn||'102')}"></div>
+    </div>
+    <div class="hint" style="margin-top:-8px;margin-bottom:8px;">Deixe em branco para usar o padrão da empresa (Configurações → Dados fiscais).</div>
     <div class="field-row">
       <div class="field"><label>Categoria</label><input id="s-categorylabel" value="${it?esc(it.categoryLabel||''):''}" placeholder="Ex: Gelo em cubos, Gelo saborizado"></div>
       <div class="field"><label>Status</label><select id="s-active"><option value="true" ${!it||it.active!==false?'selected':''}>Ativo</option><option value="false" ${it&&it.active===false?'selected':''}>Inativo</option></select></div>
@@ -3980,6 +4004,7 @@ async function saveStockItem(id){
   if(!name){ toast('Informe o nome do item', true); return; }
   const category = document.getElementById('s-category').value;
   const supplierId = await resolveSupplierId();
+  const oldItem0 = id ? state.stockItems.find(x=>x.id===id) : null;
   const data = {
     code: document.getElementById('s-code').value.trim() || null,
     name, category,
@@ -3997,6 +4022,14 @@ async function saveStockItem(id){
     data.active = document.getElementById('s-active').value === 'true';
     data.image_url = document.getElementById('s-imageurl').value.trim() || null;
     data.origin = document.getElementById('s-origin')?.value || 'fabricado';
+    const ncmV = onlyDigits(document.getElementById('s-ncm')?.value), cfopV = onlyDigits(document.getElementById('s-cfop')?.value), csosnV = onlyDigits(document.getElementById('s-csosn')?.value);
+    if(ncmV && ncmV.length!==8){ toast('NCM precisa ter 8 dígitos (ex: 22019000)', true); return; }
+    if(cfopV && cfopV.length!==4){ toast('CFOP precisa ter 4 dígitos (ex: 5102)', true); return; }
+    if(csosnV && csosnV.length!==3){ toast('CSOSN precisa ter 3 dígitos (ex: 102)', true); return; }
+    // só grava os campos fiscais se algo mudou, pra não exigir a migração 027 de quem não usa
+    if(ncmV || cfopV || csosnV || (oldItem0 && (oldItem0.fiscalNcm||oldItem0.fiscalCfop||oldItem0.fiscalCsosn))){
+      data.fiscal_ncm = ncmV || null; data.fiscal_cfop = cfopV || null; data.fiscal_csosn = csosnV || null;
+    }
   }
   const oldItem = id ? state.stockItems.find(x=>x.id===id) : null;
   const { error } = id
@@ -15965,6 +15998,11 @@ function renderConfig(){
   document.getElementById('cfg-email').value = state.company.email || '';
   document.getElementById('cfg-address').value = state.company.address || '';
   document.getElementById('cfg-cliente-inativo-dias').value = state.company.clienteInativoDias || 60;
+  { const f = state.company.fiscal || {}; const set=(id,v)=>{ const e=document.getElementById(id); if(e) e.value=v||''; };
+    set('cfg-f-legal',f.legalName); set('cfg-f-trade',f.tradeName); set('cfg-f-ie',f.ie); set('cfg-f-crt',f.crt); set('cfg-f-cnae',f.cnae);
+    set('cfg-f-cep',f.cep); set('cfg-f-street',f.street); set('cfg-f-number',f.number); set('cfg-f-neigh',f.neighborhood); set('cfg-f-city',f.city);
+    set('cfg-f-uf',f.uf); set('cfg-f-compl',f.complement); set('cfg-f-ibge',f.cityIbge); set('cfg-f-series',f.series); set('cfg-f-ncm',f.ncm);
+    set('cfg-f-cfop',f.cfop); set('cfg-f-csosn',f.csosn); set('cfg-f-provider',f.provider); set('cfg-f-env',f.environment||'homologacao'); }
   renderNotificationSettingsUI();
   renderFreightTiers();
 }
@@ -16175,6 +16213,13 @@ async function saveRouteModeSettings(){
   if(error){ dbErr(error, 'Erro ao salvar configuração de rota'); return; }
   toast('Configuração de rota salva'); await loadAll(); renderAll();
 }
+async function lookupFiscalCompanyCep(){
+  const d = onlyDigits(document.getElementById('cfg-f-cep').value); if(d.length!==8) return;
+  try{ const r = await fetch(`https://viacep.com.br/ws/${d}/json/`); const j = await r.json(); if(j.erro) return;
+    if(j.logradouro) document.getElementById('cfg-f-street').value = j.logradouro; if(j.bairro) document.getElementById('cfg-f-neigh').value = j.bairro;
+    if(j.localidade) document.getElementById('cfg-f-city').value = j.localidade; if(j.uf) document.getElementById('cfg-f-uf').value = j.uf; if(j.ibge) document.getElementById('cfg-f-ibge').value = j.ibge;
+  }catch(e){}
+}
 async function saveCompany(){
   const data = {
     id: true,
@@ -16185,6 +16230,26 @@ async function saveCompany(){
     address: document.getElementById('cfg-address').value.trim(),
     cliente_inativo_dias: parseInt(document.getElementById('cfg-cliente-inativo-dias').value) || 60,
   };
+  // ---- Dados fiscais da empresa (validados; só grava se a seção foi preenchida) ----
+  if(document.getElementById('cfg-f-legal')){
+    const g = id => document.getElementById(id).value.trim();
+    const fx = { fiscal_legal_name:g('cfg-f-legal')||null, fiscal_trade_name:g('cfg-f-trade')||null, fiscal_ie:onlyDigits(g('cfg-f-ie'))||null, fiscal_crt:g('cfg-f-crt')||null,
+      fiscal_cnae:onlyDigits(g('cfg-f-cnae'))||null, fiscal_cep:onlyDigits(g('cfg-f-cep'))||null, fiscal_street:g('cfg-f-street')||null, fiscal_number:g('cfg-f-number')||null,
+      fiscal_complement:g('cfg-f-compl')||null, fiscal_neighborhood:g('cfg-f-neigh')||null, fiscal_city:g('cfg-f-city')||null, fiscal_uf:g('cfg-f-uf').toUpperCase()||null,
+      fiscal_city_ibge:onlyDigits(g('cfg-f-ibge'))||null, fiscal_default_ncm:onlyDigits(g('cfg-f-ncm'))||null, fiscal_default_cfop:onlyDigits(g('cfg-f-cfop'))||null,
+      fiscal_default_csosn:onlyDigits(g('cfg-f-csosn'))||null, fiscal_nfe_series:g('cfg-f-series')||null, fiscal_provider:g('cfg-f-provider')||null, fiscal_environment:g('cfg-f-env')||null };
+    const bad = [];
+    if(data.cnpj && !validCNPJ(data.cnpj)) bad.push('CNPJ da empresa inválido');
+    if(fx.fiscal_cep && fx.fiscal_cep.length!==8) bad.push('CEP com 8 dígitos');
+    if(fx.fiscal_city_ibge && fx.fiscal_city_ibge.length!==7) bad.push('código IBGE com 7 dígitos');
+    if(fx.fiscal_default_ncm && fx.fiscal_default_ncm.length!==8) bad.push('NCM com 8 dígitos');
+    if(fx.fiscal_default_cfop && fx.fiscal_default_cfop.length!==4) bad.push('CFOP com 4 dígitos');
+    if(fx.fiscal_default_csosn && fx.fiscal_default_csosn.length!==3) bad.push('CSOSN com 3 dígitos');
+    if(fx.fiscal_uf && !UF_LIST.includes(fx.fiscal_uf)) bad.push('UF inválida');
+    if(fx.fiscal_crt==='4' && fx.fiscal_default_csosn==='102' && fx.fiscal_default_cfop && !['5102','6102'].includes(fx.fiscal_default_cfop)) bad.push('MEI (CRT 4) com CSOSN 102 só pode usar CFOP 5102 ou 6102');
+    if(bad.length){ toast('Dados fiscais não salvos: '+bad.join('; '), true); return; }
+    Object.assign(data, fx);
+  }
   if(data.address && data.address !== state.company.geocodedAddress){
     const coords = await geocodeFreeTextWithFallback(data.address, 'Tubarão');
     if(coords){ data.lat = coords.lat; data.lng = coords.lng; data.geocoded_address = data.address; }
