@@ -2790,6 +2790,7 @@ function mapClientRow(c){
     geocodingStatus: c.geocoding_status, lastGeocoding: c.last_geocoding, clientType: c.client_type || 'recorrente',
     orderFrequencyType: c.order_frequency_type, orderFrequencyDays: c.order_frequency_days, nextExpectedContact: c.next_expected_contact,
     createdAt: (c.created_at||'').slice(0,10),
+    personType: c.person_type || null, legalName: c.legal_name || '', stateRegistration: c.state_registration || '', ieIndicator: c.ie_indicator || null, cityIbge: c.city_ibge || '',
     _pendingSync: c._pendingSync || false, _syncStatus: c._syncStatus || null,
   };
 }
@@ -10712,6 +10713,7 @@ async function doSaveLead(id, data, newStage, lostReason, lostReasonDetail){
       if(freqType) patch.next_expected_contact = clientFrequencyNextDate(todayStr(), freqType, freqDays);
       await sb.from('clients').update(patch).eq('id', newClient.id);
       await loadAll();
+      if(clientFiscalIssues(state.clients.find(c=>c.id===newClient.id)||newClient).length) setTimeout(()=>toast('🧾 Cliente criado — falta completar os dados fiscais dele (aba Clientes) para emitir nota', false), 600);
     }
     await maybeOpenFirstOrderWizard(convertedLeadId);
   }
@@ -11776,7 +11778,7 @@ function renderClientsTable(){
         const st = clientStats(c.id);
         const nextContactCell = c.nextExpectedContact ? `<button class="next-visit-pill" onclick="openNextVisitModal('${c.id}')">📅 ${fmtDate(c.nextExpectedContact)}</button>` : '<span style="color:var(--muted);">—</span>';
         return `<tr>
-          <td><strong>${esc(c.name)}</strong>${c._pendingSync?' <span class="badge badge-warn" style="font-size:9px;" title="Salvo neste dispositivo — ainda não sincronizado com o servidor">🕓 pendente</span>':''}${c.company?`<div style="color:var(--muted);font-size:11.5px">${esc(c.company)}</div>`:''}</td>
+          <td><strong>${esc(c.name)}</strong>${clientFiscalIssues(c).length?' <span class="badge badge-warn" style="font-size:9px;cursor:help;" title="Faltam dados para nota fiscal: '+esc(clientFiscalIssues(c).join('; '))+'">🧾 dados fiscais</span>':''}${c._pendingSync?' <span class="badge badge-warn" style="font-size:9px;" title="Salvo neste dispositivo — ainda não sincronizado com o servidor">🕓 pendente</span>':''}${c.company?`<div style="color:var(--muted);font-size:11.5px">${esc(c.company)}</div>`:''}</td>
           <td style="color:var(--muted);font-size:12px">${esc(c.phone||c.whatsapp||'—')}</td>
           <td style="color:var(--muted);font-size:12px">${esc(c.neighborhood||'—')}</td>
           <td>${nextContactCell}</td>
@@ -11920,9 +11922,11 @@ function openClientDetailModal(id){
     <div class="modal-head"><h3>${c?esc(c.name):'Novo cliente'}${c?clientBadge(c):''}</h3><button class="icon-btn" onclick="${closeAction}">✕</button></div>
     ${fromOrder?`<div class="hint" style="margin-bottom:10px;">🛒 Cadastrando cliente pra usar no pedido em andamento — ao salvar, você volta direto pro pedido com esse cliente selecionado.</div>`:''}
     ${c?`<div id="clientCommercialSummaryWrap" style="margin-bottom:16px;"></div>`:''}
+    <div id="c-fiscal-errors" style="display:none;background:#FEE2E2;border:1px solid #FCA5A5;color:#991B1B;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:13px;"></div>
+    ${c && clientFiscalIssues(c).length ? `<div class="hint" style="background:#FEF3C7;border-radius:10px;padding:8px 12px;margin-bottom:12px;">🧾 Este cliente ainda não tem todos os dados para nota fiscal. Complete os campos marcados com * para poder salvar.</div>` : ''}
     <div class="subhead" style="border-top:none;padding-top:0;">Dados do cliente</div>
     <div class="field-row">
-      <div class="field"><label>Nome</label><input id="c-name" value="${c?esc(c.name):''}"></div>
+      <div class="field"><label>Nome *</label><input id="c-name" value="${c?esc(c.name):''}"></div>
       <div class="field"><label>Empresa</label><input id="c-company" value="${c?esc(c.company||''):''}"></div>
     </div>
     <div class="field-row">
@@ -11931,18 +11935,41 @@ function openClientDetailModal(id){
     </div>
     <div class="field-row">
       <div class="field"><label>E-mail</label><input id="c-email" value="${c?esc(c.email||''):''}"></div>
-      <div class="field"><label>Cidade</label><input id="c-city" value="${c?esc(c.city||''):''}"></div>
+      <div class="field"><label>Cidade *</label><input id="c-city" value="${c?esc(c.city||''):''}" onblur="fillIbgeFromCity(true)"></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>Endereço (rua e número juntos, ex: "Rua Rui Barbosa, 245")</label><input id="c-address" value="${c?esc(c.address||''):''}"></div>
-      <div class="field"><label>Número (opcional, se não incluiu no Endereço)</label><input id="c-number" value="${c?esc(c.number||''):''}"></div>
+      <div class="field"><label>Endereço — rua *</label><input id="c-address" value="${c?esc(c.address||''):''}" placeholder='Ex: Rua Rui Barbosa (o número pode ir junto)'></div>
+      <div class="field"><label>Número * (S/N se não tiver)</label><input id="c-number" value="${c?esc(c.number||clientNumberFromAddress(c.address)):''}"></div>
     </div>
     <div class="field-row3">
-      <div class="field"><label>Bairro</label><input id="c-neighborhood" value="${c?esc(c.neighborhood||''):''}"></div>
-      <div class="field"><label>Estado</label><input id="c-state" value="${c?esc(c.state||''):''}" maxlength="2" placeholder="Ex: SC"></div>
-      <div class="field"><label>CEP</label><input id="c-cep" value="${c?esc(c.cep||''):''}" placeholder="Ex: 88701-000" oninput="lookupCep('c-cep')"></div>
+      <div class="field"><label>Bairro *</label><input id="c-neighborhood" value="${c?esc(c.neighborhood||''):''}"></div>
+      <div class="field"><label>Estado (UF) *</label><input id="c-state" value="${c?esc(c.state||''):''}" maxlength="2" placeholder="Ex: SC" onblur="fillIbgeFromCity()"></div>
+      <div class="field"><label>CEP *</label><input id="c-cep" value="${c?esc(c.cep||''):''}" placeholder="Ex: 88701-000" oninput="lookupCep('c-cep')"></div>
     </div>
-    <div class="field"><label>Complemento</label><input id="c-complement" value="${c?esc(c.complement||''):''}"></div>
+    <div class="field-row">
+      <div class="field"><label>Complemento</label><input id="c-complement" value="${c?esc(c.complement||''):''}"></div>
+      <div class="field"><label>Código IBGE do município * <span style="font-weight:400;color:var(--muted);">(preenche sozinho pelo CEP/cidade)</span></label><input id="c-cityibge" value="${c?esc(c.cityIbge||''):''}" maxlength="7" inputmode="numeric"></div>
+    </div>
+    <div class="subhead">Dados fiscais (nota fiscal)</div>
+    ${(()=>{ const pt = c ? (c.personType || (onlyDigits(c.cnpj)?'pj':(onlyDigits(c.cpf)?'pf':''))) : ''; return `
+    <div class="field-row">
+      <div class="field"><label>Tipo de pessoa *</label><select id="c-persontype" onchange="onPersonTypeChange()">
+        <option value="" ${!pt?'selected':''}>— Selecione —</option>
+        <option value="pf" ${pt==='pf'?'selected':''}>Pessoa física (CPF)</option>
+        <option value="pj" ${pt==='pj'?'selected':''}>Pessoa jurídica (CNPJ)</option>
+      </select></div>
+      <div class="field"><label id="c-doc-label">${pt==='pj'?'CNPJ *':pt==='pf'?'CPF *':'CPF / CNPJ *'}</label><input id="c-doc" value="${c?esc(formatDoc(pt==='pj'?c.cnpj:c.cpf, pt)):''}" inputmode="numeric" placeholder="Somente números ou com pontuação"></div>
+    </div>
+    <div class="field" id="c-legalwrap" style="display:${pt==='pj'?'block':'none'};"><label>Razão social *</label><input id="c-legalname" value="${c?esc(c.legalName||''):''}" placeholder="Nome empresarial, como no CNPJ"></div>
+    <div class="field-row" id="c-iewrap" style="display:${pt==='pj'?'flex':'none'};">
+      <div class="field"><label>Inscrição Estadual — situação *</label><select id="c-ieind" onchange="onIeIndicatorChange()">
+        <option value="" ${!(c&&c.ieIndicator)?'selected':''}>— Selecione —</option>
+        <option value="1" ${c&&c.ieIndicator==='1'?'selected':''}>Contribuinte (tem IE)</option>
+        <option value="2" ${c&&c.ieIndicator==='2'?'selected':''}>Isento de IE</option>
+        <option value="9" ${c&&c.ieIndicator==='9'?'selected':''}>Não contribuinte</option>
+      </select></div>
+      <div class="field" id="c-ie-field" style="display:${pt==='pj'&&c&&c.ieIndicator==='1'?'block':'none'};"><label>Inscrição Estadual *</label><input id="c-ie" value="${c?esc(c.stateRegistration||''):''}"></div>
+    </div>`; })()}
     <div class="field-row">
       <div class="field"><label>Tipo de cliente</label><select id="c-clienttype" onchange="onClientTypeChange()">
         <option value="recorrente" ${(!c||c.clientType==='recorrente')?'selected':''}>Recorrente (abastecimento regular)</option>
@@ -12017,6 +12044,96 @@ function setHasFreezer(v){
 // Estado são sempre atualizados com o que a ViaCEP retornar (é a fonte mais confiável pra isso); já o
 // campo Endereço só é preenchido se ainda estiver vazio, porque ele junta rua + número no mesmo campo
 // (ex: "Rua Rui Barbosa, 245") — sobrescrever destruiria um número que a pessoa já tivesse digitado.
+// ================= Dados fiscais do cliente (NF-e modelo 55) =================
+// Campos exigidos no destinatário da NF-e: tipo de pessoa, CPF/CNPJ válido, nome/razão social, indicador de IE
+// (+ IE quando contribuinte) e endereço completo com código IBGE do município. Validado ao salvar o cliente.
+const UF_LIST = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
+function onlyDigits(s){ return String(s||'').replace(/\D/g,''); }
+function validCPF(v){
+  const s = onlyDigits(v); if(s.length!==11 || /^(\d)\1+$/.test(s)) return false;
+  for(let t=9;t<11;t++){ let sum=0; for(let i=0;i<t;i++) sum += parseInt(s[i],10)*(t+1-i); const d = (sum*10)%11%10; if(d!==parseInt(s[t],10)) return false; }
+  return true;
+}
+function validCNPJ(v){
+  const s = onlyDigits(v); if(s.length!==14 || /^(\d)\1+$/.test(s)) return false;
+  const calc = (len)=>{ let sum=0, pos=len-7; for(let i=len;i>=1;i--){ sum += parseInt(s[len-i],10)*pos--; if(pos<2) pos=9; } const r = sum%11; return r<2?0:11-r; };
+  return calc(12)===parseInt(s[12],10) && calc(13)===parseInt(s[13],10);
+}
+function formatDoc(v, type){
+  const s = onlyDigits(v);
+  if(type==='pj' && s.length===14) return s.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/,'$1.$2.$3/$4-$5');
+  if(type==='pf' && s.length===11) return s.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/,'$1.$2.$3-$4');
+  return v||'';
+}
+// Lista o que falta/está inválido para emitir NF-e. Recebe os campos em camelCase (como no state.clients).
+function clientFiscalIssues(c){
+  const issues = [];
+  const pt = c.personType || (onlyDigits(c.cnpj) ? 'pj' : (onlyDigits(c.cpf) ? 'pf' : null));
+  if(!pt) issues.push('Tipo de pessoa (Pessoa física ou Pessoa jurídica)');
+  if(pt==='pj'){
+    const d = onlyDigits(c.cnpj);
+    if(!d) issues.push('CNPJ'); else if(!validCNPJ(d)) issues.push('CNPJ inválido (confira os dígitos)');
+    if(!String(c.legalName||'').trim()) issues.push('Razão social');
+    if(!['1','2','9'].includes(String(c.ieIndicator||''))) issues.push('Indicador de Inscrição Estadual');
+    else if(String(c.ieIndicator)==='1' && !String(c.stateRegistration||'').trim()) issues.push('Inscrição Estadual (cliente contribuinte)');
+  } else if(pt==='pf'){
+    const d = onlyDigits(c.cpf);
+    if(!d) issues.push('CPF'); else if(!validCPF(d)) issues.push('CPF inválido (confira os dígitos)');
+  }
+  if(!String(c.name||'').trim()) issues.push('Nome');
+  if(onlyDigits(c.cep).length!==8) issues.push('CEP (8 dígitos)');
+  if(!String(c.address||'').trim()) issues.push('Endereço (rua)');
+  if(!String(c.number||'').trim()) issues.push('Número do endereço (use S/N se não tiver)');
+  if(!String(c.neighborhood||'').trim()) issues.push('Bairro');
+  if(!String(c.city||'').trim()) issues.push('Cidade');
+  if(!UF_LIST.includes(String(c.state||'').trim().toUpperCase())) issues.push('Estado (UF com 2 letras)');
+  if(onlyDigits(c.cityIbge).length!==7) issues.push('Código IBGE do município (7 dígitos)');
+  return issues;
+}
+function clientNumberFromAddress(address){
+  const m = String(address||'').match(/(?:,|\s)\s*(\d+[A-Za-z]?)\s*$/);
+  return m ? m[1] : '';
+}
+const _ibgeCache = {};
+async function fetchIbgeCode(city, uf){
+  const u = String(uf||'').trim().toUpperCase(); if(!city || !UF_LIST.includes(u)) return null;
+  try{
+    if(!_ibgeCache[u]){
+      const res = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${u}/municipios`);
+      if(!res.ok) return null;
+      _ibgeCache[u] = await res.json();
+    }
+    const want = normalizeCityName(city);
+    const hit = _ibgeCache[u].find(m=>normalizeCityName(m.nome)===want);
+    return hit ? String(hit.id) : null;
+  }catch(e){ console.warn('Busca do código IBGE falhou:', e); return null; }
+}
+async function fillIbgeFromCity(force){
+  const cityEl = document.getElementById('c-city'), ufEl = document.getElementById('c-state'), ibgeEl = document.getElementById('c-cityibge');
+  if(!cityEl || !ufEl || !ibgeEl) return;
+  if(ibgeEl.value && !force) return;
+  const code = await fetchIbgeCode(cityEl.value.trim(), ufEl.value);
+  if(code){ ibgeEl.value = code; } else if(force){ toast('Não achei o código IBGE dessa cidade — confira o nome e o estado, ou digite o código manualmente', true); }
+}
+function onPersonTypeChange(){
+  const pt = document.getElementById('c-persontype').value;
+  const lbl = document.getElementById('c-doc-label');
+  if(lbl) lbl.textContent = pt==='pj' ? 'CNPJ *' : pt==='pf' ? 'CPF *' : 'CPF / CNPJ *';
+  const lw = document.getElementById('c-legalwrap'); if(lw) lw.style.display = pt==='pj' ? 'block' : 'none';
+  const iw = document.getElementById('c-iewrap'); if(iw) iw.style.display = pt==='pj' ? 'flex' : 'none';
+  onIeIndicatorChange();
+}
+function onIeIndicatorChange(){
+  const pt = document.getElementById('c-persontype').value, ind = document.getElementById('c-ieind').value;
+  const ie = document.getElementById('c-ie-field'); if(ie) ie.style.display = (pt==='pj' && ind==='1') ? 'block' : 'none';
+}
+function showClientFiscalErrors(issues){
+  const box = document.getElementById('c-fiscal-errors'); if(!box) return;
+  if(!issues.length){ box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display='block';
+  box.innerHTML = `<strong>⚠️ O cadastro não foi salvo. Para emitir a nota fiscal, falta preencher ou corrigir:</strong><ul style="margin:6px 0 0 18px;padding:0;">${issues.map(i=>`<li>${esc(i)}</li>`).join('')}</ul>`;
+  box.scrollIntoView({ behavior:'smooth', block:'center' });
+}
 async function lookupCep(cepFieldId){
   const cepInput = document.getElementById(cepFieldId);
   if(!cepInput) return;
@@ -12036,6 +12153,8 @@ async function lookupCep(cepFieldId){
     if(neighborhoodEl && data.bairro) neighborhoodEl.value = data.bairro;
     if(cityEl && data.localidade) cityEl.value = data.localidade;
     if(stateEl && data.uf) stateEl.value = data.uf;
+    const ibgeEl = document.getElementById(prefix+'-cityibge');
+    if(ibgeEl && data.ibge) ibgeEl.value = data.ibge;
     cepInput.style.borderColor = 'var(--success)';
     toast('Endereço preenchido automaticamente pelo CEP');
   }catch(e){
@@ -12333,7 +12452,28 @@ async function recalculateAllClientFreights(){
 async function saveClientDetail(id){
   const name = document.getElementById('c-name').value.trim();
   if(!name){ toast('Informe o nome do cliente', true); return; }
+  // ---- Dados fiscais (NF-e): obrigatórios — se faltar algo, não salva e lista o que falta ----
+  const personType = document.getElementById('c-persontype').value || null;
+  const docDigits = onlyDigits(document.getElementById('c-doc').value);
+  const fiscal = {
+    person_type: personType,
+    cpf: personType==='pf' ? (docDigits ? formatDoc(docDigits,'pf') : null) : null,
+    cnpj: personType==='pj' ? (docDigits ? formatDoc(docDigits,'pj') : null) : null,
+    legal_name: personType==='pj' ? (document.getElementById('c-legalname').value.trim() || null) : null,
+    ie_indicator: personType==='pj' ? (document.getElementById('c-ieind').value || null) : null,
+    state_registration: (personType==='pj' && document.getElementById('c-ieind').value==='1') ? (document.getElementById('c-ie').value.trim() || null) : null,
+    city_ibge: onlyDigits(document.getElementById('c-cityibge').value) || null,
+  };
+  const fiscalIssues = clientFiscalIssues({
+    personType, cpf: fiscal.cpf, cnpj: fiscal.cnpj, legalName: fiscal.legal_name, ieIndicator: fiscal.ie_indicator,
+    stateRegistration: fiscal.state_registration, name, cep: document.getElementById('c-cep').value, address: document.getElementById('c-address').value,
+    number: document.getElementById('c-number').value, neighborhood: document.getElementById('c-neighborhood').value,
+    city: document.getElementById('c-city').value, state: document.getElementById('c-state').value, cityIbge: fiscal.city_ibge,
+  });
+  showClientFiscalErrors(fiscalIssues);
+  if(fiscalIssues.length){ toast('Cadastro não salvo — faltam dados obrigatórios para a nota fiscal', true); return; }
   const data = {
+    ...fiscal,
     name, company: document.getElementById('c-company').value.trim(),
     phone: document.getElementById('c-phone').value.trim(), whatsapp: document.getElementById('c-whatsapp').value.trim(),
     email: document.getElementById('c-email').value.trim(), city: document.getElementById('c-city').value.trim(),
@@ -15455,7 +15595,7 @@ async function convertProspectDirectlyToClient(prospectId){
   if(error){ dbErr(error, 'Erro ao converter prospect em cliente'); return; }
   const { error: linkErr } = await sb.from('field_prospects').update({ converted_client_id: created.id }).eq('id', prospectId);
   if(linkErr){ dbErr(linkErr, 'Erro ao vincular prospect ao cliente'); return; }
-  toast('Cliente criado direto a partir dessa visita!');
+  toast('Cliente criado a partir da visita — complete os dados fiscais (CPF/CNPJ, endereço, IBGE) na aba Clientes para poder emitir nota', false);
 }
 
 // =========================================================
