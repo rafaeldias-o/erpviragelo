@@ -799,7 +799,6 @@ tr:last-child td{border-bottom:none;}
               <div class="section-title">📊 Resumo do mês</div>
               <div class="hint" id="pedidosResumoLabel" style="margin:2px 0 0 0;"></div>
             </div>
-            <button class="btn btn-ghost" onclick="openUnmetDemandModal()" title="Registrar um pedido que chegou mas não foi atendido (sem estoque, etc.)">📝 Pedido não atendido</button>
             <button class="btn btn-primary" id="btnNovoPedido" onclick="openOrderModal()" style="font-size:14px;padding:11px 20px;box-shadow:0 4px 14px rgba(28,127,163,.25);">➕ Novo pedido</button>
           </div>
           <div class="stat-grid" id="pedidosDashStats"></div>
@@ -3478,6 +3477,7 @@ async function loadAll(){
     value: Number(l.value), stage: l.stage, owner: l.owner_name, notes: l.notes, lastInteraction: l.last_interaction,
     clientId: l.client_id, closedAt: l.closed_at ? l.closed_at.slice(0,10) : null,
     cep: l.cep, address: l.address, number: l.number, complement: l.complement, neighborhood: l.neighborhood, state: l.state,
+    personType: l.person_type||null, cpf: l.cpf||'', cnpj: l.cnpj||'', legalName: l.legal_name||'', ieIndicator: l.ie_indicator||null, stateRegistration: l.state_registration||'', cityIbge: l.city_ibge||'',
     clientType: l.client_type || 'recorrente', orderFrequencyType: l.order_frequency_type, orderFrequencyDays: l.order_frequency_days,
     lostReason: l.lost_reason || null, lostReasonDetail: l.lost_reason_detail || null,
     // Funil de Prospecção (por tamanho) — independente da etapa (stage) acima.
@@ -10575,8 +10575,8 @@ function openLeadModal(id, opts){
     <div class="subhead" style="font-size:12px;">Endereço (aproveitado automaticamente se o lead virar cliente)</div>
     <div class="field-row3">
       <div class="field"><label>CEP</label><input id="l-cep" value="${l?esc(l.cep||''):''}" oninput="lookupCep('l-cep')"></div>
-      <div class="field"><label>Cidade</label><input id="l-city" value="${l?esc(l.city||''):''}"></div>
-      <div class="field"><label>Estado</label><input id="l-state" value="${l?esc(l.state||''):''}" maxlength="2"></div>
+      <div class="field"><label>Cidade</label><input id="l-city" value="${l?esc(l.city||''):''}" onblur="fillIbgeFromCity(true,'l')"></div>
+      <div class="field"><label>Estado</label><input id="l-state" value="${l?esc(l.state||''):''}" maxlength="2" onblur="fillIbgeFromCity(false,'l')"></div>
     </div>
     <div class="field-row">
       <div class="field"><label>Endereço</label><input id="l-address" value="${l?esc(l.address||''):''}"></div>
@@ -10586,6 +10586,9 @@ function openLeadModal(id, opts){
       <div class="field"><label>Complemento</label><input id="l-complement" value="${l?esc(l.complement||''):''}"></div>
       <div class="field"><label>Bairro</label><input id="l-neighborhood" value="${l?esc(l.neighborhood||''):''}"></div>
     </div>
+    <div class="field"><label>Código IBGE do município <span style="font-weight:400;color:var(--muted);">(automático pelo CEP/cidade)</span></label><input id="l-cityibge" value="${l?esc(l.cityIbge||''):''}" maxlength="7" inputmode="numeric" style="max-width:200px;"></div>
+    <div class="subhead" style="font-size:12px;">🧾 Dados fiscais (nota fiscal) — pode deixar em branco agora; serão exigidos ao mudar para "Fechado"</div>
+    ${fiscalFieldsHtml('l', l)}
     <div class="field-row">
       <div class="field"><label>Valor estimado (R$)</label><input id="l-value" type="number" step="0.01" value="${l?l.value:''}"></div>
       <div class="field"><label>Etapa</label><select id="l-stage">${LEAD_STAGES.map(s=>`<option value="${s.v}" ${l&&l.stage===s.v?'selected':(!l&&s.v==='lead'?'selected':'')}>${s.label}</option>`).join('')}</select></div>
@@ -10711,8 +10714,20 @@ async function saveLead(id){
     region_city_id: sizeTier ? (document.getElementById('l-regioncity')?.value || null) : null,
     region_neighborhood_id: sizeTier ? (document.getElementById('l-regionneighborhood')?.value || null) : null,
   };
+  { const fx = readFiscalFields('l'); const cityIbge = fx.city_ibge;
+    // só envia as colunas fiscais se algo foi preenchido (assim o lead continua salvando mesmo sem a migração 029)
+    if(Object.values(fx).some(v=>v)) Object.assign(data, fx); }
   const newStage = document.getElementById('l-stage').value;
   const currentStage = id ? state.leads.find(l=>l.id===id)?.stage : null;
+  // Mover para "Fechado" exige os dados fiscais completos (NF-e): abre a tela de exigência antes de salvar.
+  if(newStage==='fechado' && currentStage!=='fechado'){
+    const merged = { ...data, ...readFiscalFields('l') };
+    const issues = clientFiscalIssues(fiscalObjFromRow(merged));
+    if(issues.length){
+      openLeadFiscalGate(merged, issues, async (patch)=>{ await doSaveLead(id, { ...data, ...patch }, newStage, null, null); });
+      return;
+    }
+  }
   // IMPORTANTE: os valores do formulário já foram capturados acima (em `data`/`newStage`) antes de abrir
   // o prompt de motivo — o prompt troca o conteúdo do modal (mesmo <div> é reaproveitado), o que destrói
   // os campos do formulário original. Ler os campos de novo dentro do callback pegaria tudo vazio/errado.
@@ -10764,6 +10779,7 @@ async function doSaveLead(id, data, newStage, lostReason, lostReasonDetail){
       await loadAll();
       if(clientFiscalIssues(state.clients.find(c=>c.id===newClient.id)||newClient).length) setTimeout(()=>toast('🧾 Cliente criado — falta completar os dados fiscais dele (aba Clientes) para emitir nota', false), 600);
     }
+    await applyLeadFiscalToClient(convertedLeadId);
     await maybeOpenFirstOrderWizard(convertedLeadId);
   }
 }
@@ -10829,15 +10845,22 @@ async function moveLeadStage(id, newStage){
     promptLeadLostReason((reason, detail) => applyLeadLostStage(id, reason, detail));
     return;
   }
+  if(newStage==='fechado'){
+    const issues = clientFiscalIssues(fiscalObjFromRow(leadToFiscalRow(lead)));
+    if(issues.length){
+      openLeadFiscalGate(leadToFiscalRow(lead), issues, async (patch)=>{ closeModal(); await applyLeadStageChange(id, newStage, patch); });
+      return;
+    }
+  }
   await applyLeadStageChange(id, newStage);
 }
-async function applyLeadStageChange(id, newStage){
+async function applyLeadStageChange(id, newStage, extraPatch){
   const lead = state.leads.find(l=>l.id===id);
   const wasFechado = lead.stage === 'fechado';
-  const { error } = await sb.from('leads').update({ stage: newStage }).eq('id', id);
+  const { error } = await sb.from('leads').update({ stage: newStage, ...(extraPatch||{}) }).eq('id', id);
   if(error){ dbErr(error, 'Erro ao mover lead'); return; }
   toast('Etapa atualizada'); await loadAll(); renderAll();
-  if(newStage==='fechado' && !wasFechado) await maybeOpenFirstOrderWizard(id);
+  if(newStage==='fechado' && !wasFechado){ await applyLeadFiscalToClient(id); await maybeOpenFirstOrderWizard(id); }
 }
 async function applyLeadLostStage(id, reason, detail){
   const { error } = await sb.from('leads').update({ stage:'perdido', lost_reason: reason, lost_reason_detail: detail||null }).eq('id', id);
@@ -12157,24 +12180,28 @@ async function fetchIbgeCode(city, uf){
     return hit ? String(hit.id) : null;
   }catch(e){ console.warn('Busca do código IBGE falhou:', e); return null; }
 }
-async function fillIbgeFromCity(force){
-  const cityEl = document.getElementById('c-city'), ufEl = document.getElementById('c-state'), ibgeEl = document.getElementById('c-cityibge');
+async function fillIbgeFromCity(force, p){
+  p = p || 'c';
+  const cityEl = document.getElementById(p+'-city'), ufEl = document.getElementById(p+'-state'), ibgeEl = document.getElementById(p+'-cityibge');
   if(!cityEl || !ufEl || !ibgeEl) return;
   if(ibgeEl.value && !force) return;
   const code = await fetchIbgeCode(cityEl.value.trim(), ufEl.value);
   if(code){ ibgeEl.value = code; } else if(force){ toast('Não achei o código IBGE dessa cidade — confira o nome e o estado, ou digite o código manualmente', true); }
 }
-function onPersonTypeChange(){
-  const pt = document.getElementById('c-persontype').value;
-  const lbl = document.getElementById('c-doc-label');
-  if(lbl) lbl.textContent = pt==='pj' ? 'CNPJ *' : pt==='pf' ? 'CPF *' : 'CPF / CNPJ *';
-  const lw = document.getElementById('c-legalwrap'); if(lw) lw.style.display = pt==='pj' ? 'block' : 'none';
-  const iw = document.getElementById('c-iewrap'); if(iw) iw.style.display = pt==='pj' ? 'flex' : 'none';
-  onIeIndicatorChange();
+function onPersonTypeChange(p){
+  p = p || 'c';
+  const pt = document.getElementById(p+'-persontype').value;
+  const lbl = document.getElementById(p+'-doc-label');
+  const star = p==='c' ? ' *' : '';
+  if(lbl) lbl.textContent = (pt==='pj' ? 'CNPJ' : pt==='pf' ? 'CPF' : 'CPF / CNPJ') + star;
+  const lw = document.getElementById(p+'-legalwrap'); if(lw) lw.style.display = pt==='pj' ? 'block' : 'none';
+  const iw = document.getElementById(p+'-iewrap'); if(iw) iw.style.display = pt==='pj' ? 'flex' : 'none';
+  onIeIndicatorChange(p);
 }
-function onIeIndicatorChange(){
-  const pt = document.getElementById('c-persontype').value, ind = document.getElementById('c-ieind').value;
-  const ie = document.getElementById('c-ie-field'); if(ie) ie.style.display = (pt==='pj' && ind==='1') ? 'block' : 'none';
+function onIeIndicatorChange(p){
+  p = p || 'c';
+  const pt = document.getElementById(p+'-persontype').value, ind = document.getElementById(p+'-ieind').value;
+  const ie = document.getElementById(p+'-ie-field'); if(ie) ie.style.display = (pt==='pj' && ind==='1') ? 'block' : 'none';
 }
 function showClientFiscalErrors(issues){
   const box = document.getElementById('c-fiscal-errors'); if(!box) return;
@@ -13685,6 +13712,103 @@ function nfeAlerts(today){
   const bad = (state.nfeInvoices||[]).filter(i=>i.status==='error' && (Date.now()-new Date(i.createdAt).getTime())<7*86400000 && i.environment!=='homologacao');
   if(bad.length) out.push({ type:'nfe_pendente', icon:'⚠️', color:'var(--danger)', priority:'alta', text:`${bad.length} nota(s) fiscal(is) recusada(s) pelo emissor — veja o motivo e emita de novo.`, date: today, entityId:'nfe-erro-'+bad[0].id });
   return out;
+}
+// ================= Dados fiscais no Lead (exigidos ao fechar) =================
+function fiscalFieldsHtml(p, v){
+  v = v || {};
+  const pt = v.personType || (onlyDigits(v.cnpj)?'pj':(onlyDigits(v.cpf)?'pf':''));
+  const doc = pt==='pj' ? v.cnpj : v.cpf;
+  return `
+    <div class="field-row">
+      <div class="field"><label>Tipo de pessoa</label><select id="${p}-persontype" onchange="onPersonTypeChange('${p}')">
+        <option value="" ${!pt?'selected':''}>— Selecione —</option>
+        <option value="pf" ${pt==='pf'?'selected':''}>Pessoa física (CPF)</option>
+        <option value="pj" ${pt==='pj'?'selected':''}>Pessoa jurídica (CNPJ)</option></select></div>
+      <div class="field"><label id="${p}-doc-label">${pt==='pj'?'CNPJ':pt==='pf'?'CPF':'CPF / CNPJ'}</label><input id="${p}-doc" value="${esc(formatDoc(doc||'', pt))}" inputmode="numeric" placeholder="Somente números ou com pontuação"></div>
+    </div>
+    <div class="field" id="${p}-legalwrap" style="display:${pt==='pj'?'block':'none'};"><label>Razão social</label><input id="${p}-legalname" value="${esc(v.legalName||'')}" placeholder="Nome empresarial, como no CNPJ"></div>
+    <div class="field-row" id="${p}-iewrap" style="display:${pt==='pj'?'flex':'none'};">
+      <div class="field"><label>Inscrição Estadual — situação</label><select id="${p}-ieind" onchange="onIeIndicatorChange('${p}')">
+        <option value="" ${!v.ieIndicator?'selected':''}>— Selecione —</option>
+        <option value="1" ${v.ieIndicator==='1'?'selected':''}>Contribuinte (tem IE)</option>
+        <option value="2" ${v.ieIndicator==='2'?'selected':''}>Isento de IE</option>
+        <option value="9" ${v.ieIndicator==='9'?'selected':''}>Não contribuinte</option></select></div>
+      <div class="field" id="${p}-ie-field" style="display:${pt==='pj'&&v.ieIndicator==='1'?'block':'none'};"><label>Inscrição Estadual</label><input id="${p}-ie" value="${esc(v.stateRegistration||'')}"></div>
+    </div>`;
+}
+// Lê os campos fiscais de um formulário com prefixo p. Devolve colunas do banco (snake_case).
+function readFiscalFields(p){
+  const val = id => (document.getElementById(`${p}-${id}`)?.value || '').trim();
+  const pt = val('persontype') || null, d = onlyDigits(val('doc')), ind = val('ieind') || null;
+  return {
+    person_type: pt,
+    cpf: pt==='pf' && d ? formatDoc(d,'pf') : null,
+    cnpj: pt==='pj' && d ? formatDoc(d,'pj') : null,
+    legal_name: pt==='pj' ? (val('legalname') || null) : null,
+    ie_indicator: pt==='pj' ? ind : null,
+    state_registration: (pt==='pj' && ind==='1') ? (val('ie') || null) : null,
+    city_ibge: onlyDigits(val('cityibge')) || null,
+  };
+}
+function fiscalObjFromRow(r){ // aceita linha snake_case (form/lead salvo) -> objeto camelCase de clientFiscalIssues
+  return { personType:r.person_type, cpf:r.cpf, cnpj:r.cnpj, legalName:r.legal_name, ieIndicator:r.ie_indicator, stateRegistration:r.state_registration,
+    name:r.name, cep:r.cep, address:r.address, number:r.number, neighborhood:r.neighborhood, city:r.city, state:r.state, cityIbge:r.city_ibge };
+}
+function leadToFiscalRow(l){
+  return { person_type:l.personType, cpf:l.cpf, cnpj:l.cnpj, legal_name:l.legalName, ie_indicator:l.ieIndicator, state_registration:l.stateRegistration, city_ibge:l.cityIbge,
+    name:l.name, cep:l.cep, address:l.address, number:l.number, neighborhood:l.neighborhood, city:l.city, state:l.state };
+}
+let _leadGateCb = null;
+// Abre a tela que EXIGE os dados fiscais antes de fechar o lead. `row` = dados atuais (snake_case); onConfirm(patch) recebe só os campos desta tela.
+function openLeadFiscalGate(row, issues, onConfirm){
+  _leadGateCb = onConfirm;
+  const v = { personType:row.person_type, cpf:row.cpf, cnpj:row.cnpj, legalName:row.legal_name, ieIndicator:row.ie_indicator, stateRegistration:row.state_registration };
+  openModal(`
+    <div class="modal-head"><h3>🧾 Dados fiscais para fechar o cliente</h3></div>
+    <div class="hint" style="margin-bottom:10px;">Para a nota fiscal (NF-e), estes dados são obrigatórios. Só depois de completar, o lead vira cliente e abre o lançamento do pedido.</div>
+    <div style="background:#FEF3C7;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:13px;"><strong>Falta:</strong> ${esc(issues.join('; '))}</div>
+    <div id="g-errors" style="display:none;background:#FEE2E2;color:#991B1B;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:13px;"></div>
+    <div class="subhead" style="border-top:none;padding-top:0;">${esc(row.name||'Cliente')}</div>
+    ${fiscalFieldsHtml('g', v)}
+    <div class="field-row3">
+      <div class="field"><label>CEP</label><input id="g-cep" value="${esc(row.cep||'')}" oninput="lookupCep('g-cep')"></div>
+      <div class="field"><label>Cidade</label><input id="g-city" value="${esc(row.city||'')}" onblur="fillIbgeFromCity(true,'g')"></div>
+      <div class="field"><label>UF</label><input id="g-state" value="${esc(row.state||'')}" maxlength="2" onblur="fillIbgeFromCity(false,'g')"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Rua</label><input id="g-address" value="${esc(row.address||'')}"></div>
+      <div class="field"><label>Número (S/N se não tiver)</label><input id="g-number" value="${esc(row.number||clientNumberFromAddress(row.address))}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Bairro</label><input id="g-neighborhood" value="${esc(row.neighborhood||'')}"></div>
+      <div class="field"><label>Código IBGE do município <span style="font-weight:400;color:var(--muted);">(automático)</span></label><input id="g-cityibge" value="${esc(row.city_ibge||'')}" maxlength="7" inputmode="numeric"></div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="cancelLeadFiscalGate()">Cancelar (não fechar agora)</button><button class="btn btn-primary" onclick="confirmLeadFiscalGate('${esc(row.name||'').replace(/'/g,"\\'")}')">Salvar e fechar cliente</button></div>`);
+}
+function cancelLeadFiscalGate(){ _leadGateCb = null; closeModal(); renderAll(); }
+async function confirmLeadFiscalGate(leadName){
+  const g = id => (document.getElementById('g-'+id)?.value || '').trim();
+  const patch = { ...readFiscalFields('g'), cep:g('cep'), city:g('city'), state:g('state').toUpperCase(), address:g('address'), number:g('number'), neighborhood:g('neighborhood') };
+  const issues = clientFiscalIssues(fiscalObjFromRow({ ...patch, name: leadName || 'x' }));
+  const box = document.getElementById('g-errors');
+  if(issues.length){ box.style.display='block'; box.innerHTML = `<strong>Ainda falta:</strong><ul style="margin:6px 0 0 18px;padding:0;">${issues.map(i=>`<li>${esc(i)}</li>`).join('')}</ul>`; return; }
+  const cb = _leadGateCb; _leadGateCb = null;
+  if(cb) await cb(patch);
+}
+// Depois que o gatilho do banco cria o cliente, copia os dados fiscais/endereço do lead para ele (sem sobrescrever o que já veio preenchido).
+async function applyLeadFiscalToClient(leadId){
+  const lead = state.leads.find(l=>l.id===leadId); const cl = state.clients.find(c=>c.fromLeadId===leadId);
+  if(!lead || !cl) return;
+  const patch = {};
+  const put = (col, v, cur) => { if(v && !cur) patch[col] = v; };
+  put('person_type', lead.personType, cl.personType); put('cpf', lead.cpf, cl.cpf); put('cnpj', lead.cnpj, cl.cnpj); put('legal_name', lead.legalName, cl.legalName);
+  put('ie_indicator', lead.ieIndicator, cl.ieIndicator); put('state_registration', lead.stateRegistration, cl.stateRegistration); put('city_ibge', lead.cityIbge, cl.cityIbge);
+  put('cep', lead.cep, cl.cep); put('address', lead.address, cl.address); put('number', lead.number, cl.number); put('complement', lead.complement, cl.complement);
+  put('neighborhood', lead.neighborhood, cl.neighborhood); put('city', lead.city, cl.city); put('state', lead.state, cl.state);
+  if(!Object.keys(patch).length) return;
+  const { error } = await sb.from('clients').update(patch).eq('id', cl.id);
+  if(error){ console.warn('Não consegui copiar dados fiscais do lead para o cliente:', error.message); return; }
+  await loadAll();
 }
 async function loadDemandData(){
   try{
