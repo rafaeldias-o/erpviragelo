@@ -654,6 +654,7 @@ tr:last-child td{border-bottom:none;}
           <div class="panel-head">
             <div class="section-title" id="stockPanelTitle">Matéria-prima</div>
             <div style="display:flex;gap:8px;">
+              <button class="btn btn-ghost" onclick="openInsumoPurchaseModal()" title="Compra de embalagem/insumo: lança a despesa, dá entrada no estoque e atualiza o custo">🛒 Registrar compra</button>
               <button class="btn btn-ghost" onclick="openMovementModal()">Registrar movimentação</button>
               <button class="btn btn-primary" id="stockAddBtn" onclick="openStockModal(currentStockTab)">+ Novo item</button>
             </div>
@@ -4061,6 +4062,89 @@ async function deleteStockItem(id){
   closeModal(); toast('Item excluído'); await loadAll(); renderAll();
 }
 
+// ================= Compra de insumo: despesa + entrada no estoque + custo do item (e dos produtos que o usam) =================
+function openInsumoPurchaseModal(){
+  if(!canWrite('estoque') || !canWrite('financeiro')){ toast('Precisa de permissão de Estoque e Financeiro para registrar compras', true); return; }
+  const items = state.stockItems.filter(p=>p.category==='materia_prima');
+  if(!items.length){ toast('Cadastre um item de matéria-prima primeiro', true); return; }
+  const accounts = state.financialAccounts.filter(a=>a.status==='ativa');
+  const cats = state.financialCategories.filter(c=>c.type==='despesa' && c.status!=='inativa');
+  const defCat = (cats.find(c=>/embalag/i.test(c.name))||cats[0]||{}).id;
+  openModal(`
+    <div class="modal-head"><h3>🛒 Registrar compra de insumo</h3><button class="icon-btn" onclick="closeModal()">✕</button></div>
+    <div class="hint" style="margin-bottom:10px;">Um lançamento só: vira <strong>despesa</strong> no Financeiro, entra no <strong>estoque</strong> e atualiza o <strong>custo</strong> do item — e dos produtos que usam esse item na ficha técnica, a partir de hoje (meses anteriores não mudam).</div>
+    <div class="field"><label>Item comprado</label><select id="ip-item" onchange="refreshInsumoPurchase()">${items.map(p=>`<option value="${p.id}">${esc(p.name)} (atual: ${p.qty} ${p.unit} · custo R$ ${Number(p.costPrice).toFixed(2)})</option>`).join('')}</select></div>
+    <div class="field-row3">
+      <div class="field"><label>Quantidade comprada</label><input id="ip-qty" type="number" step="0.01" min="0" oninput="refreshInsumoPurchase()"></div>
+      <div class="field"><label>Valor total pago (R$)</label><input id="ip-total" type="number" step="0.01" min="0" oninput="refreshInsumoPurchase()"></div>
+      <div class="field"><label>Data da compra</label><input id="ip-date" type="date" value="${todayStr()}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Situação</label><select id="ip-status" onchange="refreshInsumoPurchase()"><option value="pago">Já paguei</option><option value="pendente">A pagar</option></select></div>
+      <div class="field" id="ip-account-wrap"><label>Pago com qual conta?</label><select id="ip-account">${accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+      <div class="field" id="ip-due-wrap" style="display:none;"><label>Vencimento</label><input id="ip-due" type="date" value="${todayStr()}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Categoria da despesa</label><select id="ip-cat">${cats.map(c=>`<option value="${c.id}" ${c.id===defCat?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Fornecedor (opcional)</label><select id="ip-supplier"><option value="">—</option>${state.suppliers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
+    </div>
+    <div class="field"><label>Como calcular o novo custo do item?</label><select id="ip-method" onchange="refreshInsumoPurchase()">
+      <option value="avg">Média ponderada (estoque atual + esta compra) — recomendado</option>
+      <option value="last">Custo desta compra (último preço pago)</option></select></div>
+    <div id="ip-preview" style="background:var(--surface-2,#F3F4F6);border-radius:10px;padding:10px 12px;font-size:13px;margin-top:4px;"></div>
+    <div class="modal-foot"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-primary" onclick="saveInsumoPurchase()">Registrar compra</button></div>`, 'lg');
+  refreshInsumoPurchase();
+}
+function insumoPurchaseCalc(){
+  const item = state.stockItems.find(p=>p.id===document.getElementById('ip-item').value);
+  const qty = parseFloat(document.getElementById('ip-qty').value)||0, total = parseFloat(document.getElementById('ip-total').value)||0;
+  const method = document.getElementById('ip-method').value;
+  const unitCost = qty>0 ? total/qty : 0;
+  const oldQty = Math.max(0, Number(item?.qty)||0), oldCost = Number(item?.costPrice)||0;
+  const newCost = method==='avg' && oldQty>0 && qty>0 ? ((oldQty*oldCost + qty*unitCost)/(oldQty+qty)) : unitCost;
+  return { item, qty, total, unitCost, newCost: Math.round(newCost*10000)/10000, oldCost, oldQty };
+}
+function refreshInsumoPurchase(){
+  const pv = document.getElementById('ip-preview'); if(!pv) return;
+  const st = document.getElementById('ip-status').value;
+  document.getElementById('ip-account-wrap').style.display = st==='pago' ? 'block' : 'none';
+  document.getElementById('ip-due-wrap').style.display = st==='pendente' ? 'block' : 'none';
+  const c = insumoPurchaseCalc(); if(!c.item) return;
+  const users = [...new Set((state.productRecipes||[]).filter(l=>l.ingredientId===c.item.id).map(l=>state.stockItems.find(p=>p.id===l.productId)?.name).filter(Boolean))];
+  pv.innerHTML = c.qty>0 && c.total>0 ? `
+    • Preço desta compra: <strong>R$ ${c.unitCost.toFixed(4)}</strong> por ${esc(c.item.unit)}<br>
+    • Estoque: ${c.oldQty} → <strong>${c.oldQty+c.qty} ${esc(c.item.unit)}</strong><br>
+    • Custo do item: R$ ${c.oldCost.toFixed(4)} → <strong>R$ ${c.newCost.toFixed(4)}</strong> (vale a partir de hoje)<br>
+    • ${users.length ? `Produtos que usam este item na ficha técnica e passam a ter o custo atualizado: <strong>${users.map(esc).join(', ')}</strong>` : '<span style="color:var(--warn);">Nenhum produto usa este item na ficha técnica ainda — para o custo chegar ao gelo saborizado, inclua o item na ficha do produto (Produtos → ficha técnica).</span>'}`
+    : '<span style="color:var(--muted);">Preencha a quantidade e o valor total para ver o resumo.</span>';
+}
+async function saveInsumoPurchase(){
+  const c = insumoPurchaseCalc();
+  if(!c.item || !(c.qty>0) || !(c.total>0)){ toast('Informe a quantidade e o valor total pago', true); return; }
+  const status = document.getElementById('ip-status').value;
+  const accountId = status==='pago' ? (document.getElementById('ip-account').value || null) : null;
+  if(status==='pago' && !accountId){ toast('Escolha de qual conta saiu o dinheiro', true); return; }
+  const date = document.getElementById('ip-date').value || todayStr();
+  const catId = document.getElementById('ip-cat').value || null;
+  const cat = catId ? state.financialCategories.find(x=>x.id===catId) : null;
+  const btn = lockButton();
+  // 1) despesa no Financeiro
+  const tx = { type:'despesa', description:`Compra — ${c.item.name} (${c.qty} ${c.item.unit})`, amount:c.total, category:cat?.name||null, category_id:catId,
+    account_id:accountId, supplier_id: document.getElementById('ip-supplier').value || null, discount:0, interest:0, fine:0,
+    issue_date:date, due_date: status==='pago' ? date : (document.getElementById('ip-due').value || date), payment_date: status==='pago' ? date : null,
+    notes:'Compra de insumo registrada pelo Estoque', status, paid_amount: status==='pago' ? c.total : 0 };
+  const { error: txErr } = await sb.from('transactions').insert(tx);
+  if(txErr){ dbErr(txErr, 'Erro ao lançar a despesa — nada foi alterado no estoque'); unlockButton(btn); return; }
+  // 2) entrada no estoque (+ custo do item)
+  const { error: upErr } = await sb.from('stock_items').update({ qty: (Number(c.item.qty)||0) + c.qty, cost_price: c.newCost }).eq('id', c.item.id);
+  if(upErr){ dbErr(upErr, 'A despesa foi lançada, mas o estoque NÃO foi atualizado — registre a entrada manualmente em Estoque'); unlockButton(btn); await loadAll(); renderAll(); return; }
+  const { error: mvErr } = await sb.from('stock_movements').insert({ stock_item_id:c.item.id, type:'entrada', qty:c.qty, note:`Compra — R$ ${c.total.toFixed(2)}`, source:'manual', date });
+  if(mvErr) console.warn('Movimentação não registrada:', mvErr.message);
+  // 3) histórico de custo (vale a partir de hoje; meses anteriores não mudam)
+  if(c.newCost!==c.oldCost) await recordCostHistory(c.item.id, c.oldCost, c.newCost);
+  closeModal(); toast(`Compra registrada: despesa de ${fmtMoney(c.total)}, +${c.qty} ${c.item.unit} no estoque e custo atualizado`);
+  await loadAll(); renderAll();
+}
 function openMovementModal(){
   if(!canWrite('estoque')){ toast('Seu perfil não tem permissão para editar o estoque', true); return; }
   if(state.stockItems.length===0){ toast('Cadastre um item de estoque primeiro', true); return; }
