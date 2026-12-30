@@ -6233,13 +6233,23 @@ function renderPedidos(){
   if(filter!=='todos') list = list.filter(o=>o.status===filter);
   const totalLabelEl = document.getElementById('pedidosTotalLabel');
   if(totalLabelEl) totalLabelEl.textContent = `${list.length} pedido(s) · Total: ${fmtMoney(list.reduce((s,o)=>s+o.total,0))}`;
+  // Pedidos ainda não entregues (confirmado → saiu p/ entrega) ficam no topo, do mais antigo pro mais novo; os de meses anteriores
+  // que continuam pendentes aparecem junto quando se olha o mês atual. O resumo acima continua contando só o período filtrado.
+  const PENDING_DELIVERY = ['confirmado','em_producao','separando','saiu_entrega'];
+  if(!pedidosShowAll && monthRange.to >= todayStr() && (filter==='todos' || PENDING_DELIVERY.includes(filter))){
+    const inList = new Set(list.map(o=>o.id));
+    list = list.concat(state.orders.filter(o=>PENDING_DELIVERY.includes(o.status) && !inList.has(o.id) && (filter==='todos' || o.status===filter)));
+  }
+  const pendingFirst = list.filter(o=>PENDING_DELIVERY.includes(o.status)).sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
+  list = pendingFirst.concat(list.filter(o=>!PENDING_DELIVERY.includes(o.status)));
   const wrap = document.getElementById('ordersTableWrap');
   if(list.length===0){ wrap.innerHTML = emptyState(pedidosShowAll ? 'Nenhum pedido encontrado.' : 'Nenhum pedido nesse mês.','Novo pedido','openOrderModal()'); return; }
   const PAYMENT_ICONS = {'Dinheiro':'💵','Pix':'💠','Cartão de crédito':'💳','Cartão de débito':'💳','Boleto':'📄','A prazo':'📅'};
   const STATUS_COLORS = {orcamento:'#9CA3AF',confirmado:'#4FC3E0',em_producao:'#4FC3E0',separando:'#F0B429',saiu_entrega:'#F0B429',entregue:'#1D9E75',cancelado:'#D4537E'};
   wrap.innerHTML = `<table><thead><tr><th>Nº</th><th>Cliente</th><th>Itens</th><th>Total</th><th>Pagamento</th><th>Status</th><th>Data</th><th></th></tr></thead><tbody>
   ${list.map(o=>{
-    return `<tr>
+    const pend = PENDING_DELIVERY.includes(o.status);
+    return `<tr ${pend?'style="background:rgba(240,180,41,.09);" title="Pedido ainda não entregue"':''}>
       <td style="color:var(--muted);font-size:12px">${esc(o.orderNumber||'—')}</td>
       <td><strong>${esc(clientNameOf(o.clientId))}</strong></td>
       <td style="font-size:12px;color:var(--muted)">📦 ${o.items.map(i=>`${i.qty}× ${esc(i.name)}`).join(', ')}</td>
