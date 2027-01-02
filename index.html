@@ -13892,7 +13892,7 @@ function notinhaHtml(orders, client, receiver){
   </style></head><body>
   <div class="top"><div class="l"><img src="${logo}" alt="ViraGelo"><div class="i"><b>${esc(phone)}</b><br>${esc(addr)}</div></div>
     <div class="box"><h2>PEDIDO</h2><div style="font-size:12px;">DATA <b>${esc(b.dateTxt)}</b></div><div style="font-size:11px;margin-top:4px;">${esc(b.numbers)}</div></div></div>
-  <div class="f"><b>Cliente:</b><span class="v">${esc(client.name)}${client.company&&client.company!==client.name?' — '+esc(client.company):''}</span><b>Fone:</b><span class="v" style="max-width:120px;">${esc(client.whatsapp||client.phone||'')}</span></div>
+  <div class="f"><b>Cliente:</b><span class="v">${esc(client.company||client.name)}</span><b>Fone:</b><span class="v" style="max-width:120px;">${esc(client.whatsapp||client.phone||'')}</span></div>
   <div class="f"><b>Endereço:</b><span class="v">${esc(client.address||'')}</span><b>Nº</b><span class="v" style="max-width:60px;">${esc(client.number||'')}</span></div>
   <div class="f"><b>Bairro:</b><span class="v">${esc(client.neighborhood||'')}</span></div>
   <div class="f"><b>Cidade:</b><span class="v">${esc(client.city||'')}</span><b>CNPJ/CPF:</b><span class="v">${esc(b.doc)}</span></div>
