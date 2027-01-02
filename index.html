@@ -13807,7 +13807,127 @@ function renderPedidosFiscal(){
     tile('🧾','#DCFCE7','Notas emitidas no mês', issuedMonth.length, issuedMonth.length?`Total ${fmtMoney(issuedTotal)}`+(procMonth.length?` · ${procMonth.length} em processamento`:''):(procMonth.length?`${procMonth.length} em processamento`:'Nenhuma nota emitida neste mês'), 'Notas emitidas', 'openNfeListModal()', last),
     tile('⏳','#FEF3C7','Entregas do mês sem nota', pend.length, pend.length?`Total ${fmtMoney(pendTotal)}`:'Tudo em dia', 'Ver e gerar', 'openNfeEmitModal()'),
     tile('📄','#DBEAFE','Gerar nota fiscal', '+ NF-e', 'Uma ou mais entregas do mesmo cliente (entregas do mês)', 'Gerar nota fiscal', 'openNfeEmitModal()'),
+    tile('📄','#E0E7FF','Notinha de pedido', '+ Notinha', 'Documento simples, sem valor fiscal, para o cliente', 'Gerar notinha', 'openNotinhaModal()'),
   ].join('');
+}
+
+// ================= Notinha de pedido (documento simples, SEM valor fiscal) =================
+function notinhaOrdersOf(clientId, period){
+  const today = todayStr(); let from = '';
+  if(period==='mes') from = today.slice(0,7)+'-01';
+  else if(period==='90'){ const d=new Date(); d.setDate(d.getDate()-90); from = d.toISOString().slice(0,10); }
+  return state.orders.filter(o=>o.clientId===clientId && o.status!=='cancelado' && o.status!=='orcamento' && (!from || ((o.deliveredAt||o.createdAt||'')>=from)))
+    .sort((a,b)=>(a.deliveredAt||a.createdAt||'').localeCompare(b.deliveredAt||b.createdAt||''));
+}
+function openNotinhaModal(){
+  const ids = new Set(state.orders.filter(o=>o.status!=='cancelado'&&o.status!=='orcamento').map(o=>o.clientId));
+  const clients = state.clients.filter(c=>ids.has(c.id)).sort((a,b)=>a.name.localeCompare(b.name));
+  openModal(`
+    <div class="modal-head"><h3>📄 Notinha de pedido</h3></div>
+    <div class="hint" style="margin-bottom:10px;">Documento simples para o cliente, <strong>sem valor fiscal</strong>. Escolha o cliente e os pedidos que entram na notinha.</div>
+    <div class="field-row">
+      <div class="field"><label>Cliente</label><select id="nt-client" onchange="renderNotinhaOrders()"><option value="">— Selecione —</option>${clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Período</label><select id="nt-period" onchange="renderNotinhaOrders()"><option value="mes">Este mês</option><option value="90">Últimos 90 dias</option><option value="todos">Todos</option></select></div>
+    </div>
+    <div id="nt-orders"></div>
+    <div class="field" style="margin-top:10px;"><label>Recebido por (opcional — se já souber o nome)</label><input id="nt-receiver" placeholder="Deixe em branco para assinar à mão"></div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+      <button class="btn btn-ghost" onclick="notinhaCopyText()" title="Copia um resumo em texto para colar no WhatsApp">📋 Copiar texto</button>
+      <button class="btn btn-primary" onclick="notinhaPrint()">🖨️ Imprimir / Salvar PDF</button>
+    </div>`, 'lg');
+  renderNotinhaOrders();
+}
+function renderNotinhaOrders(){
+  const cid = document.getElementById('nt-client').value, wrap = document.getElementById('nt-orders'); if(!wrap) return;
+  if(!cid){ wrap.innerHTML = '<div class="hint">Escolha o cliente para ver os pedidos.</div>'; return; }
+  const list = notinhaOrdersOf(cid, document.getElementById('nt-period').value);
+  if(!list.length){ wrap.innerHTML = '<div class="hint">Nenhum pedido deste cliente no período.</div>'; return; }
+  wrap.innerHTML = `<table><thead><tr><th></th><th>Pedido</th><th>Data</th><th>Itens</th><th>Total</th></tr></thead><tbody>
+    ${list.map(o=>`<tr><td><input type="checkbox" class="nt-ck" value="${o.id}" ${list.length===1?'checked':''} onchange="updateNotinhaTotal()"></td>
+      <td>#${esc(o.orderNumber||'—')}</td><td>${fmtDate(o.deliveredAt||o.createdAt)}${o.status!=='entregue'?' <span class="hint">(não entregue)</span>':''}</td>
+      <td style="font-size:12px;color:var(--muted)">${o.items.map(i=>`${i.qty}× ${esc(i.name)}`).join(', ')}</td><td>${fmtMoney(o.total)}</td></tr>`).join('')}</tbody></table>
+    <div id="nt-total" style="margin-top:8px;font-weight:700;"></div>`;
+  updateNotinhaTotal();
+}
+function notinhaSelected(){
+  const ids = [...document.querySelectorAll('.nt-ck:checked')].map(e=>e.value);
+  return state.orders.filter(o=>ids.includes(o.id)).sort((a,b)=>(a.deliveredAt||a.createdAt||'').localeCompare(b.deliveredAt||b.createdAt||''));
+}
+function updateNotinhaTotal(){
+  const sel = notinhaSelected(), el = document.getElementById('nt-total'); if(!el) return;
+  el.textContent = sel.length ? `${sel.length} pedido(s) — total: ${fmtMoney(sel.reduce((s,o)=>s+o.total,0))}` : 'Marque os pedidos que entram na notinha.';
+}
+// Junta os itens de vários pedidos (mesmo produto e mesmo preço viram uma linha só).
+function notinhaBuild(orders, client){
+  const map = new Map(); let discount=0, freight=0, total=0;
+  orders.forEach(o=>{
+    o.items.forEach(i=>{ const k=i.name+'|'+i.unitPrice; const r=map.get(k)||{name:i.name,qty:0,unit:i.unitPrice}; r.qty+=i.qty; map.set(k,r); });
+    discount += Number(o.discount)||0; freight += Number(o.freightAmount)||0; total += Number(o.total)||0;
+  });
+  const dates = orders.map(o=>o.deliveredAt||o.createdAt).filter(Boolean).sort();
+  const dateTxt = !dates.length ? fmtDate(todayStr()) : (dates[0]===dates[dates.length-1] ? fmtDate(dates[0]) : fmtDate(dates[0])+' a '+fmtDate(dates[dates.length-1]));
+  const doc = client.cnpj && onlyDigits(client.cnpj) ? formatDoc(client.cnpj,'pj') : (client.cpf && onlyDigits(client.cpf) ? formatDoc(client.cpf,'pf') : '');
+  return { rows:[...map.values()], discount, freight, total, dateTxt, doc,
+    numbers: orders.map(o=>'#'+(o.orderNumber||'')).join(', ') };
+}
+function notinhaHtml(orders, client, receiver){
+  const b = notinhaBuild(orders, client), co = state.company||{};
+  const phone = co.phone || '(48) 99670-0771', addr = co.address || 'Rua Antonio de Pieri Sobrinho, 441 - Tubarão - Santa Catarina';
+  const logo = new URL('notinha-logo.png', location.href).href;
+  const m = v => fmtMoney(v);
+  const n = Math.max(0, 14 - b.rows.length - (b.discount?1:0) - (b.freight?1:0));
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Notinha ${esc(client.name)}</title><style>
+  @page{size:A5 portrait;margin:8mm;}
+  *{box-sizing:border-box;} body{font-family:Arial,Helvetica,sans-serif;color:#1d2a7a;margin:0;font-size:13px;}
+  .top{display:flex;gap:10px;align-items:stretch;} .top .l{flex:1;display:flex;gap:8px;align-items:center;border-right:1.5px solid #1d2a7a;padding-right:8px;}
+  .top img{width:90px;height:auto;} .top .i{font-size:11px;line-height:1.35;} .top .i b{font-size:14px;}
+  .box{border:1.5px solid #1d2a7a;border-radius:8px;padding:8px 10px;min-width:150px;text-align:center;} .box h2{margin:0 0 6px;font-size:16px;letter-spacing:1px;}
+  .f{margin:6px 0;display:flex;gap:6px;align-items:baseline;} .f span.v{flex:1;border-bottom:1px solid #1d2a7a;min-height:17px;color:#111;padding-left:3px;}
+  table{width:100%;border-collapse:collapse;border:1.5px solid #1d2a7a;margin-top:8px;} th,td{border:1px solid #1d2a7a;padding:4px 6px;} th{font-size:11px;letter-spacing:.5px;}
+  td.r,th.r{text-align:right;white-space:nowrap;} td{height:21px;color:#111;}
+  .tot{display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px;} .tot .sig{flex:1;border-bottom:1px solid #1d2a7a;font-style:italic;min-height:22px;padding-bottom:2px;color:#111;}
+  .tot .t{border:1.5px solid #1d2a7a;border-radius:8px;padding:6px 14px;font-size:16px;font-weight:700;}
+  .foot{margin-top:10px;text-align:center;font-size:10px;color:#555;}
+  </style></head><body>
+  <div class="top"><div class="l"><img src="${logo}" alt="ViraGelo"><div class="i"><b>${esc(phone)}</b><br>${esc(addr)}</div></div>
+    <div class="box"><h2>PEDIDO</h2><div style="font-size:12px;">DATA <b>${esc(b.dateTxt)}</b></div><div style="font-size:11px;margin-top:4px;">${esc(b.numbers)}</div></div></div>
+  <div class="f"><b>Cliente:</b><span class="v">${esc(client.name)}${client.company&&client.company!==client.name?' — '+esc(client.company):''}</span><b>Fone:</b><span class="v" style="max-width:120px;">${esc(client.whatsapp||client.phone||'')}</span></div>
+  <div class="f"><b>Endereço:</b><span class="v">${esc(client.address||'')}</span><b>Nº</b><span class="v" style="max-width:60px;">${esc(client.number||'')}</span></div>
+  <div class="f"><b>Bairro:</b><span class="v">${esc(client.neighborhood||'')}</span></div>
+  <div class="f"><b>Cidade:</b><span class="v">${esc(client.city||'')}</span><b>CNPJ/CPF:</b><span class="v">${esc(b.doc)}</span></div>
+  <table><thead><tr><th style="width:50px">QUANT.</th><th>DESCRIÇÃO DAS MERCADORIAS</th><th class="r" style="width:80px">PR. UNIT.</th><th class="r" style="width:90px">TOTAL</th></tr></thead><tbody>
+    ${b.rows.map(r=>`<tr><td style="text-align:center">${r.qty}</td><td>${esc(r.name)}</td><td class="r">${m(r.unit)}</td><td class="r">${m(r.qty*r.unit)}</td></tr>`).join('')}
+    ${b.discount?`<tr><td></td><td>Desconto</td><td></td><td class="r">−${m(b.discount)}</td></tr>`:''}
+    ${b.freight?`<tr><td></td><td>Frete</td><td></td><td class="r">${m(b.freight)}</td></tr>`:''}
+    ${Array.from({length:n},()=>'<tr><td></td><td></td><td></td><td></td></tr>').join('')}
+  </tbody></table>
+  <div class="tot"><div style="flex:1;"><div class="sig">${receiver?'Recebido por '+esc(receiver):''}</div><div style="font-size:11px;text-align:center;">${receiver?'':'Recebido por / Assinatura'}</div></div><div>TOTAL R$</div><div class="t">${m(b.total)}</div></div>
+  <div class="foot">Documento sem valor fiscal</div>
+  </body></html>`;
+}
+function notinhaPrint(){
+  const cid = document.getElementById('nt-client').value, orders = notinhaSelected();
+  if(!cid || !orders.length){ toast('Escolha o cliente e marque ao menos um pedido', true); return; }
+  const client = state.clients.find(c=>c.id===cid), receiver = (document.getElementById('nt-receiver').value||'').trim();
+  const html = notinhaHtml(orders, client, receiver);
+  const old = document.getElementById('notinhaFrame'); if(old) old.remove();
+  const fr = document.createElement('iframe'); fr.id='notinhaFrame';
+  fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  document.body.appendChild(fr);
+  fr.onload = () => { const img = fr.contentDocument.images[0];
+    const go = () => { try{ fr.contentWindow.focus(); fr.contentWindow.print(); }catch(e){ toast('Não foi possível abrir a impressão neste aparelho', true); } };
+    if(img && !img.complete){ img.onload = go; img.onerror = go; } else go(); };
+  fr.srcdoc = html;
+}
+function notinhaCopyText(){
+  const cid = document.getElementById('nt-client').value, orders = notinhaSelected();
+  if(!cid || !orders.length){ toast('Escolha o cliente e marque ao menos um pedido', true); return; }
+  const client = state.clients.find(c=>c.id===cid), b = notinhaBuild(orders, client);
+  const txt = [`*ViraGelo — Pedido* (${b.dateTxt})`, `Cliente: ${client.name}`, '',
+    ...b.rows.map(r=>`${r.qty}× ${r.name} — ${fmtMoney(r.unit)} = ${fmtMoney(r.qty*r.unit)}`),
+    b.discount?`Desconto: −${fmtMoney(b.discount)}`:'', b.freight?`Frete: ${fmtMoney(b.freight)}`:'', `*Total: ${fmtMoney(b.total)}*`, '', '_Documento sem valor fiscal_'].filter((x,i,a)=>x!==''||a[i-1]!=='').join('\n');
+  try{ navigator.clipboard.writeText(txt).then(()=>toast('Texto copiado')).catch(()=>toast('Não foi possível copiar', true)); }catch(e){ toast('Não foi possível copiar', true); }
 }
 function nfeAlerts(today){
   const out = [];

@@ -6,7 +6,7 @@
 // - Versão do cache abaixo: mude o número sempre que publicar uma atualização. Isso invalida o cache antigo
 //   automaticamente e dispara o aviso de "nova versão disponível" no app, sem quebrar a sessão de quem já está usando.
 
-const CACHE_VERSION = 'viragelo-v92';
+const CACHE_VERSION = 'viragelo-v93';
 const STATIC_ASSETS = [
   './index.html',
   './manifest.json',
@@ -16,6 +16,7 @@ const STATIC_ASSETS = [
   './icons/apple-touch-icon.png',
   './icons/favicon-32.png',
   './logo-full.png',
+  './notinha-logo.png',
 ];
 
 self.addEventListener('install', (event) => {
