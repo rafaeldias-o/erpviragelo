@@ -504,8 +504,18 @@ tr:last-child td{border-bottom:none;}
           </div>
           <div class="panel">
             <div class="panel-head">
-              <div class="section-title" style="font-size:13px;">Faturamento x Despesas (6m)</div>
+              <div class="section-title" style="font-size:13px;">Faturamento x Despesas <span id="dashChartRangeLbl" style="font-weight:500;color:var(--muted);"></span></div>
               <button class="btn btn-ghost btn-sm" id="dashMoreToggle" onclick="toggleDashMore()" style="font-size:11px;padding:4px 8px;">📊 Ver mais indicadores</button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:2px 0 4px;">
+              <select id="dashChartRange" onchange="setDashChartRange(this.value)" style="font-size:11px;padding:3px 6px;">
+                <option value="3">Últimos 3 meses</option><option value="6">Últimos 6 meses</option><option value="12">Últimos 12 meses</option>
+                <option value="ano">Ano atual</option><option value="custom">Período personalizado…</option>
+              </select>
+              <span id="dashChartCustom" style="display:none;font-size:11px;align-items:center;gap:4px;">
+                <input type="month" id="dashChartFrom" onchange="setDashChartRange('custom')" style="font-size:11px;padding:2px 4px;"> até
+                <input type="month" id="dashChartTo" onchange="setDashChartRange('custom')" style="font-size:11px;padding:2px 4px;">
+              </span>
             </div>
             <div class="legend" style="margin-bottom:2px;"><span><i style="background:var(--accent-2)"></i>Faturamento</span><span><i style="background:#F3C08A"></i>Despesas</span></div>
             <div id="chartBarsWrap" class="chart-hover-wrap"></div>
@@ -14304,6 +14314,51 @@ function forecastAlerts(today){
   });
   return out;
 }
+function dashChartMonths(now){
+  let mode='6', from='', to='';
+  try{ mode=localStorage.getItem('dashChartRange')||'6'; from=localStorage.getItem('dashChartFrom')||''; to=localStorage.getItem('dashChartTo')||''; }catch(e){}
+  const ym=(y,m)=>`${y}-${String(m+1).padStart(2,'0')}`;
+  let y0=now.getFullYear(), m0=now.getMonth(), n=6;
+  if(mode==='3'||mode==='6'||mode==='12'){ n=Number(mode); m0=m0-(n-1); }
+  else if(mode==='ano'){ m0=0; n=now.getMonth()+1; }
+  else if(mode==='custom' && /^\d{4}-\d{2}$/.test(from) && /^\d{4}-\d{2}$/.test(to)){
+    if(from>to){ const t=from; from=to; to=t; }
+    y0=+from.slice(0,4); m0=+from.slice(5)-1;
+    n=((+to.slice(0,4))-y0)*12+((+to.slice(5)-1)-m0)+1;
+    if(n>36){ n=36; }
+  } else { m0=m0-5; }
+  const out=[];
+  for(let i=0;i<n;i++){
+    const d=new Date(y0,m0+i,1);
+    let lbl=d.toLocaleDateString('pt-BR',{month:'short'}).replace('.','');
+    if(n>12 || d.getFullYear()!==now.getFullYear()) lbl+='/'+String(d.getFullYear()).slice(2);
+    out.push({key:ym(d.getFullYear(),d.getMonth()),label:lbl});
+  }
+  return out;
+}
+function setDashChartRange(v){
+  try{
+    localStorage.setItem('dashChartRange',v);
+    if(v==='custom'){
+      const f=document.getElementById('dashChartFrom'), t=document.getElementById('dashChartTo');
+      if(f&&f.value) localStorage.setItem('dashChartFrom',f.value);
+      if(t&&t.value) localStorage.setItem('dashChartTo',t.value);
+    }
+  }catch(e){}
+  renderDashboard();
+}
+function syncDashChartControls(months){
+  let mode='6', from='', to='';
+  try{ mode=localStorage.getItem('dashChartRange')||'6'; }catch(e){}
+  const sel=document.getElementById('dashChartRange'); if(sel) sel.value=mode;
+  const box=document.getElementById('dashChartCustom'); if(box) box.style.display=mode==='custom'?'inline-flex':'none';
+  if(months.length){
+    const f=document.getElementById('dashChartFrom'), t=document.getElementById('dashChartTo');
+    if(f&&document.activeElement!==f) f.value=months[0].key;
+    if(t&&document.activeElement!==t) t.value=months[months.length-1].key;
+  }
+  const l=document.getElementById('dashChartRangeLbl'); if(l) l.textContent='('+months.length+(months.length===1?' mês':' meses')+')';
+}
 function renderDashboard(){
   renderCoberturaEstoque();
   const now = new Date();
@@ -14370,20 +14425,13 @@ function renderDashboard(){
     <div class="stat-card"><div class="stat-label">Entregas de hoje</div><div class="stat-value">${entregasHojeList.length}</div></div>
   `;
 
-  // Janela fixa Julho→Dezembro do ano corrente (em vez de "últimos 6 meses corridos") — evita meses
-  // vazios sem operação real no início do gráfico. Vale revisitar a cada início de ano, já que em
-  // janeiro-junho essa janela fixa estaria mostrando o 2º semestre inteiro no passado.
-  const months = [];
-  const rangeYear = now.getFullYear();
-  for(let m=6; m<=11; m++){ // 6 = julho (0-indexado), 11 = dezembro
-    const d = new Date(rangeYear, m, 1);
-    months.push({ key: `${rangeYear}-${String(m+1).padStart(2,'0')}`, label: d.toLocaleDateString('pt-BR',{month:'short'}).replace('.','') });
-  }
+  const months = dashChartMonths(now);
   const totals = months.map(m=>{
     const tx = state.transactions.filter(t=>t.dueDate && t.dueDate.slice(0,7)===m.key && t.status==='pago');
     const recTx = state.transactions.filter(t=>t.dueDate && t.dueDate.slice(0,7)===m.key && isRecognizedRevenue(t));
     return { rev: recTx.reduce((s,t)=>s+t.amount,0), exp: tx.filter(t=>t.type==='despesa').reduce((s,t)=>s+t.amount,0) };
   });
+  syncDashChartControls(months);
   const monthLabelsShort = months.map(m=>m.label);
   const revSeries = totals.map(t=>t.rev), expSeries = totals.map(t=>t.exp);
   const fmtMoneyCompact = v => 'R$ ' + Math.round(v).toLocaleString('pt-BR'); // sem centavos, só pro eixo — mais curto, cabe melhor em negrito
