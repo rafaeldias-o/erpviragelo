@@ -13817,7 +13817,7 @@ function notinhaOrdersOf(clientId, period){
   if(period==='mes') from = today.slice(0,7)+'-01';
   else if(period==='90'){ const d=new Date(); d.setDate(d.getDate()-90); from = d.toISOString().slice(0,10); }
   return state.orders.filter(o=>o.clientId===clientId && o.status!=='cancelado' && o.status!=='orcamento' && (!from || ((o.deliveredAt||o.createdAt||'')>=from)))
-    .sort((a,b)=>(a.deliveredAt||a.createdAt||'').localeCompare(b.deliveredAt||b.createdAt||''));
+    .sort((a,b)=>(b.deliveredAt||b.createdAt||'').localeCompare(a.deliveredAt||a.createdAt||'') || String(b.orderNumber||'').localeCompare(String(a.orderNumber||'')));
 }
 function openNotinhaModal(){
   const ids = new Set(state.orders.filter(o=>o.status!=='cancelado'&&o.status!=='orcamento').map(o=>o.clientId));
