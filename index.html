@@ -6259,7 +6259,7 @@ function renderPedidos(){
         ? `<select disabled title="Pedido entregue fica travado — use 'Estornar' na tela do pedido (abra pelo ícone ao lado) pra corrigir com segurança, devolvendo estoque e cancelando a receita direito" style="border:1px solid var(--border);border-left:4px solid ${STATUS_COLORS.entregue};border-radius:7px;padding:4px 6px;font-size:12px;font-family:inherit;font-weight:600;opacity:0.7;cursor:not-allowed;"><option selected>🔒 Entregue</option></select>`
         : `<select style="border:1px solid var(--border);border-left:4px solid ${STATUS_COLORS[o.status]||'var(--border)'};border-radius:7px;padding:4px 6px;font-size:12px;font-family:inherit;font-weight:600;" onchange="updateOrderStatus('${o.id}', this.value)">${ORDER_STATUSES.map(s=>`<option value="${s.v}" ${s.v===o.status?'selected':''}>${s.label}</option>`).join('')}</select>`
       }${nfeBadge(o)}</td>
-      <td style="color:var(--muted);font-size:12px">📅 ${fmtDate(o.createdAt)}</td>
+      <td style="color:var(--muted);font-size:12px;white-space:nowrap;" title="Data em que o pedido foi lançado${o.status==='entregue'&&o.deliveredAt?' e data da entrega':''}">📅 ${fmtDate(o.createdAt)}${o.status==='entregue'&&o.deliveredAt?`<div style="color:var(--success);margin-top:2px;">✅ entregue ${fmtDate(o.deliveredAt)}</div>`:''}</td>
       <td class="row-actions">${(o.status!=='entregue' && o.status!=='cancelado' && o.status!=='orcamento' && !state.deliveries.some(d=>d.orderId===o.id)) ? `<button class="icon-btn" title="Agendar entrega desse pedido" onclick="promptScheduleDeliveryAfterOrder('${o.id}', '${o.clientId}')">📅</button>` : ''}<button class="icon-btn" onclick="openOrderModal('${o.id}')">${iconEdit}</button></td>
     </tr>`;
   }).join('')}</tbody></table>`;
